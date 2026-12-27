@@ -21,6 +21,11 @@ def test_default_config_matches_plan() -> None:
     assert config.runtime.cuda_reserve_gb == 1.0
     assert config.runtime.sleep_level == 1
     assert config.runtime.worker_port_start == 8100
+    assert config.router.management_url == "http://127.0.0.1:8080"
+    assert config.router.inference_url == "http://127.0.0.1:8899"
+    assert config.router.entrypoint == "vllm-sr/auto"
+    assert config.router.default_model == "Phi-2"
+    assert config.router.timeout_s == 5.0
 
 
 def test_cli_and_env_override_roots(tmp_path: Path, monkeypatch) -> None:
@@ -30,8 +35,12 @@ def test_cli_and_env_override_roots(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("JUNCTIONS_SSD_ROOT", str(tmp_path / "ignored-ssd"))
     monkeypatch.setenv("JUNCTIONS_HDD_ROOT", str(hdd))
     monkeypatch.setenv("JUNCTIONS_CATALOG_DB", str(db))
+    monkeypatch.setenv("JUNCTIONS_ROUTER_MANAGEMENT_URL", "http://127.0.0.1:18080")
+    monkeypatch.setenv("JUNCTIONS_DEFAULT_MODEL", "Qwen3-32B")
 
     config = load_config(DEFAULT_CONFIG_PATH, ssd_root=ssd)
     assert config.ssd_root == ssd
     assert config.hdd_root == hdd
     assert config.catalog.database == db
+    assert config.router.management_url == "http://127.0.0.1:18080"
+    assert config.router.default_model == "Qwen3-32B"

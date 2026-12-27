@@ -1,0 +1,92 @@
+# vLLM Semantic Router CPU sidecar for Junctions.
+# Junctions remains the public API. junctions/auto asks this router's
+# management preview endpoint which backend to use; Junctions then promotes
+# that catalog model and proxies to the matching vLLM worker.
+#
+# Backends are Junctions workers. Worker ports start at 8100 and are
+# assigned as models are promoted. Update endpoints if the catalog grows.
+# Host networking lets the sidecar reach 127.0.0.1 worker ports.
+#
+# Keyword decisions keep routing on CPU without a GPU decision model.
+
+version: v0.5
+
+listeners:
+  - name: http-8899
+    address: 127.0.0.1
+    port: 8899
+    timeout: 300s
+
+providers:
+  defaults:
+    model: Phi-2
+  models:
+    - name: Phi-2
+      provider_model_id: Phi-2
+      api_format: openai
+      backend_refs:
+        - name: phi-2-worker
+          provider: vllm
+          endpoint: 127.0.0.1:8100
+          protocol: http
+          weight: 100
+    - name: Qwen3-32B
+      provider_model_id: Qwen3-32B
+      api_format: openai
+      backend_refs:
+        - name: qwen3-32b-worker
+          provider: vllm
+          endpoint: 127.0.0.1:8101
+          protocol: http
+          weight: 100
+
+entrypoints:
+  - model_names: ["vllm-sr/auto"]
+    recipe: default
+    default: true
+
+recipes:
+  - name: default
+    strategy: priority
+    signals:
+      keywords:
+        - name: code_request
+          operator: OR
+          keywords: ["python", "function", "bug", "code", "debug", "algorithm"]
+          case_sensitive: false
+        - name: large_model_request
+          operator: OR
+          keywords: ["qwen", "reason", "proof", "architecture"]
+          case_sensitive: false
+    decisions:
+      - name: code-route
+        description: Code and debugging requests use the larger catalog model.
+        priority: 200
+        rules:
+          operator: AND
+          conditions:
+            - type: keyword
+              name: code_request
+        modelRefs:
+          - model: Qwen3-32B
+            use_reasoning: false
+      - name: large-route
+        description: Requests that ask for heavier reasoning use Qwen3-32B.
+        priority: 150
+        rules:
+          operator: AND
+          conditions:
+            - type: keyword
+              name: large_model_request
+        modelRefs:
+          - model: Qwen3-32B
+            use_reasoning: false
+      - name: default-route
+        description: Everything else uses the default chat model.
+        priority: 100
+        rules:
+          operator: AND
+          conditions: []
+        modelRefs:
+          - model: Phi-2
+            use_reasoning: false
