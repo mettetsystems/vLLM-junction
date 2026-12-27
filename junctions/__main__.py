@@ -1,4 +1,4 @@
-"""Command-line entry point for catalog scan and listing."""
+"""Command-line entry point for catalog scan, listing, and the OpenAI API."""
 
 from __future__ import annotations
 
@@ -25,6 +25,9 @@ def _build_parser() -> argparse.ArgumentParser:
     list_parser = sub.add_parser("list", help="List cataloged models")
     list_parser.add_argument("--all", action="store_true", help="Include models no longer present")
     list_parser.add_argument("--json", action="store_true", help="Emit JSON")
+    serve_parser = sub.add_parser("serve", help="Run the OpenAI-compatible API")
+    serve_parser.add_argument("--host", help="Override the API bind host")
+    serve_parser.add_argument("--port", type=int, help="Override the API bind port")
     return parser
 
 
@@ -37,6 +40,12 @@ def main(argv: list[str] | None = None) -> int:
         hdd_root=args.hdd_root,
         database=args.database,
     )
+
+    if args.command == "serve":
+        from junctions.api import run_server
+
+        run_server(config, host=args.host, port=args.port)
+        return 0
 
     if args.command == "scan":
         scan = refresh_catalog(config)
