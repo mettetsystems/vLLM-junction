@@ -2,7 +2,7 @@
 
 Local Model-as-a-Service control plane for vLLM checkpoints stored on SSD and HDD.
 
-This repository currently contains the project scaffold, worker lifecycle, the idle placement ladder, and the OpenAI-compatible API. The UI, Grafana, and Semantic Router are later phases.
+This repository currently contains the project scaffold, worker lifecycle, the idle placement ladder, the OpenAI-compatible API, and the model selection UI. Grafana and Semantic Router are later phases.
 
 ## Requirements
 
@@ -82,6 +82,19 @@ curl http://127.0.0.1:8088/v1/chat/completions \
 ```
 
 Supported routes: `/v1/chat/completions`, `/v1/completions`, `/v1/models`, and `/health`. Streaming responses are proxied from the worker. `junctions/auto` is not routed in this phase.
+
+## User UI
+
+Open the model picker at [http://127.0.0.1:8088/ui/](http://127.0.0.1:8088/ui/) after `junctions serve`. The page lists catalog models with current tier, residency, storage, and pin. From the table you can load or unload a model, pin it to SSD, or request an HDD move. Chat sends `/v1/chat/completions` against the chosen catalog name.
+
+The UI uses these admin endpoints:
+
+- `GET /admin/models` — residency, tier, storage, and pin for each catalog model
+- `POST /admin/load` — `{"model":"Phi-2"}` promotes the model onto a GPU worker
+- `POST /admin/unload` — `{"model":"Phi-2"}` stops the worker and leaves files on disk
+- `POST /admin/pin` — `{"model":"Phi-2","pin":"ssd"}`, `"hdd"`, or `null`
+
+An HDD pin moves files as soon as the HDD is mounted. An SSD pin keeps the checkpoint on SSD. `junctions/auto` remains unavailable in this phase.
 
 ## Tests
 

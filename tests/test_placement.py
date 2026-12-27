@@ -281,6 +281,34 @@ def test_cold_moves_to_hdd_only_when_mounted(tmp_path: Path) -> None:
         catalog.close()
 
 
+def test_unload_stops_worker_and_refuses_in_use(tmp_path: Path) -> None:
+    ssd = tmp_path / "ssd"
+    write_checkpoint(ssd / "Phi-2")
+    _cfg, catalog, workers, controller, _client, launcher = _stack(tmp_path, ssd=ssd, hdd=None)
+    _set_size(controller.config.catalog.database, "Phi-2", gb_to_bytes(4))
+    try:
+        controller.promote("Phi-2")
+        assert workers.get("Phi-2") is not None
+        state = controller.unload("Phi-2")
+        assert state.residency == RESIDENCY_DISK
+        assert workers.get("Phi-2") is None
+        controller.begin_request("Phi-2")
+        try:
+            controller.unload("Phi-2")
+            raised = False
+        except Exception as exc:
+            raised = True
+            assert "in-use" in str(exc)
+        assert raised
+        assert workers.get("Phi-2") is not None
+        controller.end_request("Phi-2")
+        assert launcher.started
+    finally:
+        workers.stop_all()
+        controller.close()
+        catalog.close()
+
+
 def test_ssd_pin_never_moves_to_hdd(tmp_path: Path) -> None:
     ssd = tmp_path / "ssd"
     hdd = tmp_path / "hdd"

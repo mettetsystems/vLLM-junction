@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>vLLM Junctions</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/ui/styles.css">
+</head>
+<body>
+  <header class="top">
+    <div>
+      <p class="eyebrow">Local control plane</p>
+      <h1>vLLM Junctions</h1>
+      <p class="lede">Pick a catalog model, inspect residency, pin storage, and send a chat against that explicit name. Auto-routing is not available yet.</p>
+    </div>
+    <div class="status-cluster">
+      <div class="pill" id="health-pill">Checking API…</div>
+      <div class="pill muted" id="storage-pill">Storage unknown</div>
+      <button type="button" id="refresh-btn" class="ghost">Refresh</button>
+    </div>
+  </header>
+
+  <main>
+    <section class="panel" aria-labelledby="models-heading">
+      <div class="panel-head">
+        <h2 id="models-heading">Catalog models</h2>
+        <p id="model-count">0 models</p>
+      </div>
+      <p class="banner" id="notice" hidden></p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Model</th>
+              <th>Tier</th>
+              <th>Residency</th>
+              <th>Storage</th>
+              <th>Pin</th>
+              <th>Size</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="model-rows">
+            <tr class="empty"><td colspan="7">Loading catalog…</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="panel chat-panel" aria-labelledby="chat-heading">
+      <div class="panel-head">
+        <h2 id="chat-heading">Chat</h2>
+        <p>Requests use a concrete catalog model. <code>junctions/auto</code> is rejected.</p>
+      </div>
+      <form id="chat-form">
+        <label>
+          Model
+          <select id="chat-model" required>
+            <option value="">Select a catalog model</option>
+          </select>
+        </label>
+        <label>
+          Message
+          <textarea id="chat-input" rows="4" placeholder="Ask the selected model…" required></textarea>
+        </label>
+        <div class="chat-actions">
+          <button type="submit" id="chat-send">Send</button>
+          <button type="button" id="chat-clear" class="ghost">Clear transcript</button>
+        </div>
+      </form>
+      <ol id="transcript" class="transcript" aria-live="polite"></ol>
+    </section>
+  </main>
+
+  <script src="/ui/app.js"></script>
+</body>
+</html>
