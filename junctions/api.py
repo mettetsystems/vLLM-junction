@@ -7,15 +7,25 @@ import json
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, AsyncIterator, Protocol
 
 import httpx
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 
 from junctions.catalog import Catalog, refresh_catalog
 from junctions.config import JunctionsConfig, load_config
-from junctions.placement import ModelView, PlacementController, PlacementError
+from junctions.placement import (
+    PIN_HDD,
+    PIN_SSD,
+    ModelView,
+    PlacementController,
+    PlacementError,
+    hdd_is_mounted,
+    ssd_is_mounted,
+)
 from junctions.workers import (
     PlacementCapacityError,
     WorkerError,
@@ -26,6 +36,7 @@ from junctions.workers import (
 AUTO_MODEL_ID = "junctions/auto"
 CHAT_PATH = "/v1/chat/completions"
 COMPLETIONS_PATH = "/v1/completions"
+UI_DIR = Path(__file__).resolve().parent / "ui"
 HOP_BY_HOP_HEADERS = {
     "connection",
     "keep-alive",
@@ -214,6 +225,58 @@ def _model_card(view: ModelView) -> dict[str, Any]:
     }
 
 
+def _admin_model(view: ModelView) -> dict[str, Any]:
+    worker = view.worker
+    return {
+        "name": view.entry.name,
+        "tier": view.tier,
+        "residency": view.state.residency,
+        "storage": view.entry.storage,
+        "pin": view.state.pin,
+        "path": view.entry.path,
+        "size_bytes": view.entry.size_bytes,
+        "architecture": view.entry.architecture,
+        "model_type": view.entry.model_type,
+        "weight_format": view.entry.weight_format,
+        "last_used_at": view.state.last_used_at,
+        "gpu_index": view.state.gpu_index,
+        "port": view.state.port,
+        "active_requests": view.state.active_requests,
+        "awake": bool(worker is not None and worker.awake),
+        "sleeping": bool(worker is not None and worker.sleeping),
+    }
+
+
+def _require_admin_model(payload: dict[str, Any]) -> str:
+    raw = payload.get("model")
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        raise ApiError(
+            400,
+            "model is required; specify a catalog model name",
+            param="model",
+            code="missing_model",
+        )
+    if not isinstance(raw, str):
+        raise ApiError(400, "model must be a string", param="model")
+    return raw.strip()
+
+
+def _optional_pin(payload: dict[str, Any]) -> str | None:
+    if "pin" not in payload:
+        raise ApiError(400, "pin is required", param="pin", code="missing_pin")
+    pin = payload.get("pin")
+    if pin is None:
+        return None
+    if not isinstance(pin, str):
+        raise ApiError(400, "pin must be a string or null", param="pin")
+    value = pin.strip().lower()
+    if value in {"", "none", "null"}:
+        return None
+    if value not in {PIN_SSD, PIN_HDD}:
+        raise ApiError(400, f"unsupported pin: {pin}", param="pin", code="unsupported_pin")
+    return value
+
+
 def _wants_stream(payload: dict[str, Any]) -> bool:
     value = payload.get("stream", False)
     if isinstance(value, str):
@@ -279,6 +342,22 @@ def _map_runtime_error(exc: BaseException) -> ApiError:
                 error_type="invalid_request_error",
                 code="model_not_found",
                 param="model",
+            )
+        if message.startswith("cannot unload in-use model:"):
+            return ApiError(
+                409,
+                message,
+                error_type="invalid_request_error",
+                code="model_in_use",
+                param="model",
+            )
+        if message.startswith("unsupported pin:"):
+            return ApiError(
+                400,
+                message,
+                error_type="invalid_request_error",
+                code="unsupported_pin",
+                param="pin",
             )
         return ApiError(503, message, error_type="server_error", code="placement_error")
     if isinstance(exc, PlacementCapacityError):
@@ -385,7 +464,71 @@ def create_app(
     async def completions(request: Request) -> Response:
         return await _proxy_completion(request, COMPLETIONS_PATH)
 
+    @app.get("/admin/models")
+    async def admin_models(request: Request) -> dict[str, Any]:
+        runtime: ApiRuntime = request.app.state.runtime
+        return {
+            "object": "list",
+            "data": [_admin_model(view) for view in runtime.placement.list_views()],
+            "storage": {
+                "ssd_mounted": ssd_is_mounted(runtime.config),
+                "hdd_mounted": hdd_is_mounted(runtime.config),
+            },
+        }
+
+    @app.post("/admin/load")
+    async def admin_load(request: Request) -> JSONResponse:
+        return await _admin_action(request, "load")
+
+    @app.post("/admin/unload")
+    async def admin_unload(request: Request) -> JSONResponse:
+        return await _admin_action(request, "unload")
+
+    @app.post("/admin/pin")
+    async def admin_pin(request: Request) -> JSONResponse:
+        return await _admin_action(request, "pin")
+
+    @app.get("/")
+    async def root() -> RedirectResponse:
+        return RedirectResponse(url="/ui/", status_code=307)
+
+    @app.get("/ui")
+    async def ui_redirect() -> RedirectResponse:
+        return RedirectResponse(url="/ui/", status_code=307)
+
+    @app.get("/ui/")
+    async def ui_index() -> FileResponse:
+        return FileResponse(UI_DIR / "index.html")
+
+    if UI_DIR.is_dir():
+        app.mount("/ui", StaticFiles(directory=UI_DIR, html=True), name="ui")
+
     return app
+
+
+async def _admin_action(request: Request, action: str) -> JSONResponse:
+    runtime: ApiRuntime = request.app.state.runtime
+    raw = await request.body()
+    try:
+        payload = _parse_json_body(raw)
+        model_name = _require_admin_model(payload)
+        pin = _optional_pin(payload) if action == "pin" else None
+    except ApiError as exc:
+        return _error_response(exc)
+
+    try:
+        if action == "load":
+            await asyncio.to_thread(runtime.placement.promote, model_name)
+        elif action == "unload":
+            await asyncio.to_thread(runtime.placement.unload, model_name)
+        elif action == "pin":
+            await asyncio.to_thread(runtime.placement.set_pin, model_name, pin)
+        else:
+            raise ApiError(500, f"unknown admin action: {action}", error_type="server_error")
+        view = runtime.placement.view(model_name)
+        return JSONResponse({"object": "model", "data": _admin_model(view)})
+    except Exception as exc:
+        return _error_response(_map_runtime_error(exc))
 
 
 async def _proxy_completion(request: Request, path: str) -> Response:
