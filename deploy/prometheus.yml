@@ -1,0 +1,12 @@
+# Scrape the Junctions control plane. junctions serve binds 127.0.0.1:8088 by default.
+global:
+  scrape_interval: 5s
+  evaluation_interval: 5s
+
+scrape_configs:
+  - job_name: junctions
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["127.0.0.1:8088"]
+        labels:
+          service: vllm-junctions
