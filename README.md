@@ -2,7 +2,7 @@
 
 Local Model-as-a-Service control plane for vLLM checkpoints stored on SSD and HDD.
 
-This repository currently contains the project scaffold plus worker lifecycle and the idle placement ladder. The OpenAI-compatible API, the UI, Grafana, and Semantic Router are later phases.
+This repository currently contains the project scaffold, worker lifecycle, the idle placement ladder, and the OpenAI-compatible API. The UI, Grafana, and Semantic Router are later phases.
 
 ## Requirements
 
@@ -62,6 +62,26 @@ The scanner registers Hugging Face-style checkpoints that vLLM can load (`config
 - `cold`: idle multiple days; move to HDD only when the HDD is mounted
 
 Operator pins can keep a model on SSD or request an HDD move. Promoting a model copies it from HDD to SSD when needed. Concurrent promotions of the same model wait on one copy.
+
+## OpenAI-compatible API
+
+Junctions is the public endpoint. Start it on the configured host and port (`127.0.0.1:8088` by default):
+
+```bash
+junctions serve
+```
+
+Clients send a concrete catalog model name. Junctions promotes that model if it is cold, sleeping, or on HDD, then proxies the request to the matching vLLM worker. Concurrent requests for the same cold model wait on one promotion.
+
+```bash
+curl http://127.0.0.1:8088/health
+curl http://127.0.0.1:8088/v1/models
+curl http://127.0.0.1:8088/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"Phi-2","messages":[{"role":"user","content":"hello"}]}'
+```
+
+Supported routes: `/v1/chat/completions`, `/v1/completions`, `/v1/models`, and `/health`. Streaming responses are proxied from the worker. `junctions/auto` is not routed in this phase.
 
 ## Tests
 

@@ -1,0 +1,495 @@
+"""OpenAI-compatible API: promote a catalog model, then proxy to its vLLM worker."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Any, AsyncIterator, Protocol
+
+import httpx
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse, Response, StreamingResponse
+
+from junctions.catalog import Catalog, refresh_catalog
+from junctions.config import JunctionsConfig, load_config
+from junctions.placement import ModelView, PlacementController, PlacementError
+from junctions.workers import (
+    PlacementCapacityError,
+    WorkerError,
+    WorkerManager,
+    WorkerRecord,
+)
+
+AUTO_MODEL_ID = "junctions/auto"
+CHAT_PATH = "/v1/chat/completions"
+COMPLETIONS_PATH = "/v1/completions"
+HOP_BY_HOP_HEADERS = {
+    "connection",
+    "keep-alive",
+    "proxy-authenticate",
+    "proxy-authorization",
+    "te",
+    "trailers",
+    "transfer-encoding",
+    "upgrade",
+    "host",
+    "content-length",
+}
+
+
+class ApiError(Exception):
+    """Client-facing API failure with an HTTP status and OpenAI error type."""
+
+    def __init__(
+        self,
+        status_code: int,
+        message: str,
+        *,
+        error_type: str = "invalid_request_error",
+        code: str | None = None,
+        param: str | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.message = message
+        self.error_type = error_type
+        self.code = code
+        self.param = param
+
+
+@dataclass
+class UpstreamResult:
+    status_code: int
+    headers: dict[str, str]
+    body: bytes
+    stream: AsyncIterator[bytes] | None = None
+    closer: Any = None
+
+    async def aclose(self) -> None:
+        closer = self.closer
+        self.closer = None
+        if closer is None:
+            return
+        result = closer()
+        if asyncio.iscoroutine(result):
+            await result
+
+
+class Upstream(Protocol):
+    async def send(
+        self,
+        *,
+        method: str,
+        url: str,
+        headers: dict[str, str],
+        body: bytes,
+        stream: bool,
+    ) -> UpstreamResult:
+        ...
+
+
+class HttpUpstream:
+    """Forward requests to a local vLLM worker, including SSE streams."""
+
+    def __init__(self, timeout_s: float = 600.0) -> None:
+        self.timeout = httpx.Timeout(connect=10.0, read=timeout_s, write=60.0, pool=10.0)
+
+    async def send(
+        self,
+        *,
+        method: str,
+        url: str,
+        headers: dict[str, str],
+        body: bytes,
+        stream: bool,
+    ) -> UpstreamResult:
+        client = httpx.AsyncClient(timeout=self.timeout)
+        try:
+            request = client.build_request(method, url, headers=headers, content=body)
+            response = await client.send(request, stream=stream)
+        except Exception:
+            await client.aclose()
+            raise
+
+        forwarded = _filter_headers(response.headers)
+        if not stream:
+            try:
+                payload = await response.aread()
+            finally:
+                await response.aclose()
+                await client.aclose()
+            return UpstreamResult(
+                status_code=response.status_code,
+                headers=forwarded,
+                body=payload,
+            )
+
+        async def chunks() -> AsyncIterator[bytes]:
+            try:
+                async for chunk in response.aiter_bytes():
+                    yield chunk
+            finally:
+                await response.aclose()
+                await client.aclose()
+
+        async def close() -> None:
+            await response.aclose()
+            await client.aclose()
+
+        return UpstreamResult(
+            status_code=response.status_code,
+            headers=forwarded,
+            body=b"",
+            stream=chunks(),
+            closer=close,
+        )
+
+
+@dataclass
+class ApiRuntime:
+    config: JunctionsConfig
+    catalog: Catalog
+    workers: WorkerManager
+    placement: PlacementController
+    upstream: Upstream
+    owns_runtime: bool
+
+
+def bind_address(
+    config: JunctionsConfig,
+    *,
+    host: str | None = None,
+    port: int | None = None,
+) -> tuple[str, int]:
+    return (host or config.api.host, int(port if port is not None else config.api.port))
+
+
+def openai_error(
+    message: str,
+    *,
+    error_type: str = "invalid_request_error",
+    code: str | None = None,
+    param: str | None = None,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {"message": message, "type": error_type}
+    if code is not None:
+        payload["code"] = code
+    if param is not None:
+        payload["param"] = param
+    return {"error": payload}
+
+
+def _filter_headers(headers: Any) -> dict[str, str]:
+    filtered: dict[str, str] = {}
+    items = headers.items() if hasattr(headers, "items") else headers
+    for key, value in items:
+        if str(key).lower() in HOP_BY_HOP_HEADERS:
+            continue
+        filtered[str(key)] = str(value)
+    return filtered
+
+
+def _unix_created(stamp: str | None) -> int:
+    if not stamp:
+        return int(datetime.now(timezone.utc).timestamp())
+    text = stamp.replace("Z", "+00:00")
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return int(datetime.now(timezone.utc).timestamp())
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return int(parsed.timestamp())
+
+
+def _model_card(view: ModelView) -> dict[str, Any]:
+    return {
+        "id": view.entry.name,
+        "object": "model",
+        "created": _unix_created(view.entry.first_seen_at),
+        "owned_by": "junctions",
+    }
+
+
+def _wants_stream(payload: dict[str, Any]) -> bool:
+    value = payload.get("stream", False)
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true", "yes"}
+    return bool(value)
+
+
+def _parse_json_body(raw: bytes) -> dict[str, Any]:
+    if not raw:
+        raise ApiError(400, "request body is required", param="body")
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ApiError(400, "request body must be JSON", param="body") from exc
+    if not isinstance(payload, dict):
+        raise ApiError(400, "request body must be a JSON object", param="body")
+    return payload
+
+
+def _require_model_name(payload: dict[str, Any]) -> str:
+    raw = payload.get("model")
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        raise ApiError(
+            400,
+            "model is required; specify a catalog model name",
+            param="model",
+            code="missing_model",
+        )
+    if not isinstance(raw, str):
+        raise ApiError(400, "model must be a string", param="model")
+    name = raw.strip()
+    if name == AUTO_MODEL_ID:
+        raise ApiError(
+            400,
+            "junctions/auto is not available; specify a catalog model name",
+            param="model",
+            code="explicit_model_required",
+        )
+    return name
+
+
+def _error_response(exc: ApiError) -> JSONResponse:
+    return JSONResponse(
+        status_code=exc.status_code,
+        content=openai_error(
+            exc.message,
+            error_type=exc.error_type,
+            code=exc.code,
+            param=exc.param,
+        ),
+    )
+
+
+def _map_runtime_error(exc: BaseException) -> ApiError:
+    if isinstance(exc, ApiError):
+        return exc
+    if isinstance(exc, PlacementError):
+        message = str(exc)
+        if message.startswith("unknown model:"):
+            return ApiError(
+                404,
+                message,
+                error_type="invalid_request_error",
+                code="model_not_found",
+                param="model",
+            )
+        return ApiError(503, message, error_type="server_error", code="placement_error")
+    if isinstance(exc, PlacementCapacityError):
+        return ApiError(503, str(exc), error_type="server_error", code="capacity_error")
+    if isinstance(exc, WorkerError):
+        return ApiError(502, str(exc), error_type="server_error", code="worker_error")
+    if isinstance(exc, httpx.HTTPError):
+        return ApiError(
+            502,
+            f"worker proxy failed: {exc}",
+            error_type="server_error",
+            code="proxy_error",
+        )
+    return ApiError(500, str(exc), error_type="server_error", code="internal_error")
+
+
+def create_app(
+    config: JunctionsConfig | None = None,
+    *,
+    catalog: Catalog | None = None,
+    workers: WorkerManager | None = None,
+    placement: PlacementController | None = None,
+    upstream: Upstream | None = None,
+    refresh: bool | None = None,
+) -> FastAPI:
+    """Build the Junctions ASGI app. Tests inject catalog, workers, and a fake upstream."""
+
+    resolved = config or load_config()
+    owns_runtime = catalog is None and workers is None and placement is None
+    should_refresh = owns_runtime if refresh is None else refresh
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        runtime: ApiRuntime = app.state.runtime
+        try:
+            yield
+        finally:
+            if runtime.owns_runtime:
+                runtime.workers.stop_all()
+                runtime.placement.close()
+                runtime.catalog.close()
+
+    app = FastAPI(title="vLLM Junctions", lifespan=lifespan)
+
+    if should_refresh:
+        refresh_catalog(resolved)
+
+    owned_catalog = catalog or Catalog(resolved.catalog.database)
+    owned_workers = workers or WorkerManager(resolved)
+    owned_placement = placement or PlacementController(resolved, owned_catalog, owned_workers)
+    app.state.runtime = ApiRuntime(
+        config=resolved,
+        catalog=owned_catalog,
+        workers=owned_workers,
+        placement=owned_placement,
+        upstream=upstream or HttpUpstream(),
+        owns_runtime=owns_runtime,
+    )
+
+    @app.get("/health")
+    @app.get("/healthz")
+    async def health(request: Request) -> dict[str, Any]:
+        runtime: ApiRuntime = request.app.state.runtime
+        models = runtime.catalog.list_models()
+        workers_now = runtime.workers.list_workers()
+        return {
+            "status": "ok",
+            "service": "vllm-junctions",
+            "models": len(models),
+            "workers": len(workers_now),
+            "port": runtime.config.api.port,
+        }
+
+    @app.get("/v1/models")
+    async def list_models(request: Request) -> dict[str, Any]:
+        runtime: ApiRuntime = request.app.state.runtime
+        cards = [_model_card(view) for view in runtime.placement.list_views()]
+        return {"object": "list", "data": cards}
+
+    @app.get("/v1/models/{model_id:path}")
+    async def get_model(model_id: str, request: Request) -> JSONResponse:
+        runtime: ApiRuntime = request.app.state.runtime
+        name = model_id.strip()
+        if name == AUTO_MODEL_ID:
+            return _error_response(
+                ApiError(
+                    400,
+                    "junctions/auto is not available; specify a catalog model name",
+                    param="model",
+                    code="explicit_model_required",
+                )
+            )
+        try:
+            view = runtime.placement.view(name)
+        except PlacementError as exc:
+            return _error_response(_map_runtime_error(exc))
+        return JSONResponse(_model_card(view))
+
+    @app.post(CHAT_PATH)
+    async def chat_completions(request: Request) -> Response:
+        return await _proxy_completion(request, CHAT_PATH)
+
+    @app.post(COMPLETIONS_PATH)
+    async def completions(request: Request) -> Response:
+        return await _proxy_completion(request, COMPLETIONS_PATH)
+
+    return app
+
+
+async def _proxy_completion(request: Request, path: str) -> Response:
+    runtime: ApiRuntime = request.app.state.runtime
+    raw = await request.body()
+    try:
+        payload = _parse_json_body(raw)
+        model_name = _require_model_name(payload)
+    except ApiError as exc:
+        return _error_response(exc)
+
+    stream = _wants_stream(payload)
+    began = False
+    handed_off = False
+    try:
+        worker = await asyncio.to_thread(runtime.placement.begin_request, model_name)
+        began = True
+        response = await _forward(runtime, worker, path, request, raw, stream)
+        if isinstance(response, StreamingResponse):
+            handed_off = True
+        return response
+    except Exception as exc:
+        return _error_response(_map_runtime_error(exc))
+    finally:
+        if began and not handed_off:
+            await asyncio.to_thread(runtime.placement.end_request, model_name)
+
+
+async def _forward(
+    runtime: ApiRuntime,
+    worker: WorkerRecord,
+    path: str,
+    request: Request,
+    body: bytes,
+    stream: bool,
+) -> Response:
+    headers = {
+        "content-type": request.headers.get("content-type", "application/json"),
+        "accept": request.headers.get(
+            "accept", "text/event-stream" if stream else "application/json"
+        ),
+    }
+    authorization = request.headers.get("authorization")
+    if authorization:
+        headers["authorization"] = authorization
+
+    url = f"{worker.endpoint}{path}"
+    result = await runtime.upstream.send(
+        method="POST",
+        url=url,
+        headers=headers,
+        body=body,
+        stream=stream,
+    )
+
+    media_type = result.headers.get("content-type") or result.headers.get("Content-Type")
+    extra_headers = {
+        key: value
+        for key, value in result.headers.items()
+        if key.lower() not in {"content-type", "content-length"}
+    }
+    if stream and result.stream is not None:
+        model_name = worker.model_name
+
+        async def relay() -> AsyncIterator[bytes]:
+            try:
+                async for chunk in result.stream:
+                    yield chunk
+            finally:
+                await result.aclose()
+                await asyncio.to_thread(runtime.placement.end_request, model_name)
+
+        return StreamingResponse(
+            relay(),
+            status_code=result.status_code,
+            media_type=media_type or "text/event-stream",
+            headers=extra_headers,
+        )
+
+    try:
+        payload = result.body
+        if result.stream is not None:
+            collected = bytearray()
+            async for chunk in result.stream:
+                collected.extend(chunk)
+            payload = bytes(collected)
+        return Response(
+            content=payload,
+            status_code=result.status_code,
+            media_type=media_type or "application/json",
+            headers=extra_headers,
+        )
+    finally:
+        await result.aclose()
+
+
+def run_server(
+    config: JunctionsConfig | None = None,
+    *,
+    host: str | None = None,
+    port: int | None = None,
+) -> None:
+    import uvicorn
+
+    resolved = config or load_config()
+    bind_host, bind_port = bind_address(resolved, host=host, port=port)
+    uvicorn.run(create_app(resolved), host=bind_host, port=bind_port)
