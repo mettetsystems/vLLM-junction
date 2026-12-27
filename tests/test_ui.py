@@ -23,6 +23,7 @@ from tests.conftest import write_checkpoint
 from tests.fakes import (
     CountingMover,
     FakeLauncher,
+    FakeSemanticRouter,
     FakeUpstream,
     FakeWorkerClient,
     gpu,
@@ -57,6 +58,7 @@ def _stack(
     clock: FakeClock | None = None,
     launcher: FakeLauncher | None = None,
     upstream: FakeUpstream | None = None,
+    router: FakeSemanticRouter | None = None,
 ):
     config = _config(tmp_path, ssd, hdd)
     refresh_catalog(config)
@@ -85,12 +87,14 @@ def _stack(
         mover=mover or CountingMover(),
     )
     fake_upstream = upstream if upstream is not None else FakeUpstream()
+    fake_router = router if router is not None else FakeSemanticRouter()
     app = create_app(
         config,
         catalog=catalog,
         workers=workers,
         placement=controller,
         upstream=fake_upstream,
+        router=fake_router,
         refresh=False,
     )
     return config, catalog, workers, controller, chosen_launcher, fake_upstream, app
@@ -119,6 +123,7 @@ def test_ui_pages_and_assets_are_served(tmp_path: Path) -> None:
             assert "junctions/auto" in page.text
             assert 'src="/ui/logo.svg"' in page.text
             assert "Railroad junction" in page.text
+            assert "Auto-route" in page.text
             css = client.get("/ui/styles.css")
             js = client.get("/ui/app.js")
             logo = client.get("/ui/logo.svg")
@@ -131,6 +136,10 @@ def test_ui_pages_and_assets_are_served(tmp_path: Path) -> None:
             assert "/admin/models" in js.text
             assert "/admin/pin" in js.text
             assert "/v1/chat/completions" in js.text
+            assert "junctions/auto" in js.text
+            assert "Auto-routed to" in js.text
+            assert "Replied from ${model}" in js.text
+            assert "is not available" not in js.text
     finally:
         _close(catalog, workers, controller)
 
@@ -162,7 +171,11 @@ def test_admin_models_lists_tier_residency_and_storage(tmp_path: Path) -> None:
         assert qwen["storage"] == "hdd"
         assert payload["storage"]["ssd_mounted"] is True
         assert payload["storage"]["hdd_mounted"] is True
-        assert {item["id"] for item in openai_list.json()["data"]} == {"Phi-2", "Qwen3-32B"}
+        assert {item["id"] for item in openai_list.json()["data"]} == {
+            "junctions/auto",
+            "Phi-2",
+            "Qwen3-32B",
+        }
         assert launcher.started == []
         assert workers.list_workers() == []
     finally:
@@ -265,14 +278,16 @@ def test_admin_unknown_model_and_bad_pin(tmp_path: Path) -> None:
         _close(catalog, workers, controller)
 
 
-def test_chat_from_ui_payload_uses_explicit_model(tmp_path: Path) -> None:
+def test_chat_from_ui_payload_uses_explicit_or_auto_model(tmp_path: Path) -> None:
     ssd = tmp_path / "ssd"
     write_checkpoint(ssd / "Phi-2")
+    write_checkpoint(ssd / "Qwen3-32B")
     upstream = FakeUpstream(
         body=b'{"id":"cmpl-ui","choices":[{"message":{"role":"assistant","content":"pong"}}]}'
     )
+    router = FakeSemanticRouter(selected="Qwen3-32B")
     _cfg, catalog, workers, controller, launcher, _upstream, app = _stack(
-        tmp_path, ssd=ssd, upstream=upstream
+        tmp_path, ssd=ssd, upstream=upstream, router=router
     )
     try:
         with TestClient(app) as client:
@@ -280,7 +295,7 @@ def test_chat_from_ui_payload_uses_explicit_model(tmp_path: Path) -> None:
                 "/v1/chat/completions",
                 json={
                     "model": "junctions/auto",
-                    "messages": [{"role": "user", "content": "hi"}],
+                    "messages": [{"role": "user", "content": "write a python function"}],
                 },
             )
             chat = client.post(
@@ -290,11 +305,14 @@ def test_chat_from_ui_payload_uses_explicit_model(tmp_path: Path) -> None:
                     "messages": [{"role": "user", "content": "hello from ui"}],
                 },
             )
-        assert auto.status_code == 400
-        assert auto.json()["error"]["code"] == "explicit_model_required"
+        assert auto.status_code == 200
+        assert auto.headers["x-junctions-selected-model"] == "Qwen3-32B"
+        assert auto.json()["choices"][0]["message"]["content"] == "pong"
         assert chat.status_code == 200
         assert chat.json()["choices"][0]["message"]["content"] == "pong"
         assert launcher.started
+        assert len(router.calls) == 1
+        assert controller.view("Qwen3-32B").state.active_requests == 0
         assert controller.view("Phi-2").state.active_requests == 0
     finally:
         _close(catalog, workers, controller)

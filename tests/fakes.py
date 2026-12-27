@@ -112,6 +112,26 @@ class CountingMover:
 
 
 @dataclass
+class FakeSemanticRouter:
+    """In-process Semantic Router stand-in for junctions/auto tests."""
+
+    selected: str = "Phi-2"
+    unavailable: bool = False
+    error: Exception | None = None
+    calls: list[dict[str, Any]] = field(default_factory=list)
+
+    async def select_model(self, payload: dict[str, Any]) -> str:
+        from junctions.router import RouterUnavailable
+
+        self.calls.append(dict(payload))
+        if self.error is not None:
+            raise self.error
+        if self.unavailable:
+            raise RouterUnavailable("semantic router is down")
+        return self.selected
+
+
+@dataclass
 class FakeUpstream:
     """In-process stand-in for a vLLM worker HTTP API."""
 

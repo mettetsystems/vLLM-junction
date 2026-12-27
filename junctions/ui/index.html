@@ -14,7 +14,7 @@
       <div>
         <p class="eyebrow">Local control plane</p>
         <h1>vLLM Junction</h1>
-        <p class="lede">Pick a catalog model, inspect residency, pin storage, and send a chat against that explicit name. Auto-routing is not available yet.</p>
+        <p class="lede">Pick a catalog model or auto-route, inspect residency, pin storage, and send a chat. <code>junctions/auto</code> asks Semantic Router which backend to load.</p>
       </div>
     </div>
     <div class="status-cluster">
@@ -54,13 +54,13 @@
     <section class="panel chat-panel" aria-labelledby="chat-heading">
       <div class="panel-head">
         <h2 id="chat-heading">Chat</h2>
-        <p>Requests use a concrete catalog model. <code>junctions/auto</code> is rejected.</p>
+        <p>Chat can use auto-route (<code>junctions/auto</code>) or an explicit catalog model.</p>
       </div>
       <form id="chat-form">
         <label>
           Model
           <select id="chat-model" required>
-            <option value="">Select a catalog model</option>
+            <option value="junctions/auto">Auto-route (junctions/auto)</option>
           </select>
         </label>
         <label>
