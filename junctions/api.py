@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -12,11 +13,13 @@ from typing import Any, AsyncIterator, Protocol
 
 import httpx
 from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from junctions.catalog import Catalog, refresh_catalog
 from junctions.config import JunctionsConfig, load_config
+from junctions.metrics import JunctionsMetrics
 from junctions.placement import (
     PIN_HDD,
     PIN_SSD,
@@ -37,6 +40,10 @@ AUTO_MODEL_ID = "junctions/auto"
 CHAT_PATH = "/v1/chat/completions"
 COMPLETIONS_PATH = "/v1/completions"
 UI_DIR = Path(__file__).resolve().parent / "ui"
+GRAFANA_ORIGINS = [
+    "http://127.0.0.1:3000",
+    "http://localhost:3000",
+]
 HOP_BY_HOP_HEADERS = {
     "connection",
     "keep-alive",
@@ -166,6 +173,7 @@ class ApiRuntime:
     workers: WorkerManager
     placement: PlacementController
     upstream: Upstream
+    metrics: JunctionsMetrics
     owns_runtime: bool
 
 
@@ -381,6 +389,7 @@ def create_app(
     workers: WorkerManager | None = None,
     placement: PlacementController | None = None,
     upstream: Upstream | None = None,
+    metrics: JunctionsMetrics | None = None,
     refresh: bool | None = None,
 ) -> FastAPI:
     """Build the Junctions ASGI app. Tests inject catalog, workers, and a fake upstream."""
@@ -401,6 +410,12 @@ def create_app(
                 runtime.catalog.close()
 
     app = FastAPI(title="vLLM Junction", lifespan=lifespan)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=GRAFANA_ORIGINS,
+        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_headers=["*"],
+    )
 
     if should_refresh:
         refresh_catalog(resolved)
@@ -414,6 +429,7 @@ def create_app(
         workers=owned_workers,
         placement=owned_placement,
         upstream=upstream or HttpUpstream(),
+        metrics=metrics or JunctionsMetrics(),
         owns_runtime=owns_runtime,
     )
 
@@ -430,6 +446,15 @@ def create_app(
             "workers": len(workers_now),
             "port": runtime.config.api.port,
         }
+
+    @app.get("/metrics")
+    async def metrics_endpoint(request: Request) -> Response:
+        runtime: ApiRuntime = request.app.state.runtime
+        runtime.metrics.refresh(runtime.placement.list_views())
+        return Response(
+            content=runtime.metrics.render(),
+            media_type=runtime.metrics.content_type,
+        )
 
     @app.get("/v1/models")
     async def list_models(request: Request) -> dict[str, Any]:
@@ -516,9 +541,11 @@ async def _admin_action(request: Request, action: str) -> JSONResponse:
     except ApiError as exc:
         return _error_response(exc)
 
+    started = time.perf_counter()
     try:
         if action == "load":
             await asyncio.to_thread(runtime.placement.promote, model_name)
+            runtime.metrics.observe_load(model_name, time.perf_counter() - started)
         elif action == "unload":
             await asyncio.to_thread(runtime.placement.unload, model_name)
         elif action == "pin":
@@ -528,6 +555,8 @@ async def _admin_action(request: Request, action: str) -> JSONResponse:
         view = runtime.placement.view(model_name)
         return JSONResponse({"object": "model", "data": _admin_model(view)})
     except Exception as exc:
+        if action == "load":
+            runtime.metrics.observe_load(model_name, time.perf_counter() - started)
         return _error_response(_map_runtime_error(exc))
 
 
@@ -543,14 +572,19 @@ async def _proxy_completion(request: Request, path: str) -> Response:
     stream = _wants_stream(payload)
     began = False
     handed_off = False
+    started = time.perf_counter()
+    runtime.metrics.inc_request(model_name, path)
     try:
         worker = await asyncio.to_thread(runtime.placement.begin_request, model_name)
         began = True
+        runtime.metrics.observe_load(model_name, time.perf_counter() - started)
         response = await _forward(runtime, worker, path, request, raw, stream)
         if isinstance(response, StreamingResponse):
             handed_off = True
         return response
     except Exception as exc:
+        if not began:
+            runtime.metrics.observe_load(model_name, time.perf_counter() - started)
         return _error_response(_map_runtime_error(exc))
     finally:
         if began and not handed_off:

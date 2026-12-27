@@ -1,0 +1,473 @@
+{
+  "annotations": {
+    "list": [
+      {
+        "builtIn": 1,
+        "datasource": { "type": "grafana", "uid": "-- Grafana --" },
+        "enable": true,
+        "hide": true,
+        "iconColor": "rgba(0, 211, 255, 1)",
+        "name": "Annotations & Alerts",
+        "type": "dashboard"
+      }
+    ]
+  },
+  "description": "Per-model tier, last-used time, GPU/RAM/SSD/HDD location, request rate, load latency, and pin actions against the Junctions admin API.",
+  "editable": true,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 1,
+  "id": null,
+  "links": [
+    {
+      "title": "Junctions UI",
+      "url": "${junctions_url}/ui/",
+      "type": "link",
+      "icon": "external link",
+      "targetBlank": true
+    }
+  ],
+  "liveNow": false,
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Catalog models",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 4, "w": 6, "x": 0, "y": 0 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "junctions_models",
+          "legendFormat": "models"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "none", "decimals": 0 },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": { "calcs": ["lastNotNull"] },
+        "colorMode": "value",
+        "graphMode": "none"
+      }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Models on GPU",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 4, "w": 6, "x": 6, "y": 0 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "count(junctions_model_location{location=\"gpu\"} == 1) or vector(0)",
+          "legendFormat": "gpu"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "none", "decimals": 0 },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": { "calcs": ["lastNotNull"] },
+        "colorMode": "value",
+        "graphMode": "none"
+      }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Request rate",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 4, "w": 6, "x": 12, "y": 0 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rate(junctions_model_requests_total[5m])) or vector(0)",
+          "legendFormat": "req/s"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "reqps", "decimals": 2 },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": { "calcs": ["lastNotNull"] },
+        "colorMode": "value",
+        "graphMode": "area"
+      }
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Load latency p95",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 4, "w": 6, "x": 18, "y": 0 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(junctions_model_load_latency_seconds_bucket[5m])))",
+          "legendFormat": "p95"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "s", "decimals": 3 },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": { "calcs": ["lastNotNull"] },
+        "colorMode": "value",
+        "graphMode": "none"
+      }
+    },
+    {
+      "id": 5,
+      "type": "table",
+      "title": "Model state and placement controls",
+      "description": "Reads GET /admin/models. Pin, load, and unload buttons POST the same admin endpoints the Junctions UI uses.",
+      "datasource": { "type": "yesoreyeram-infinity-datasource", "uid": "junctions-admin" },
+      "gridPos": { "h": 12, "w": 24, "x": 0, "y": 4 },
+      "targets": [
+        {
+          "refId": "A",
+          "type": "json",
+          "source": "url",
+          "format": "table",
+          "parser": "backend",
+          "url": "${junctions_url}/admin/models",
+          "root_selector": "data",
+          "url_options": {
+            "method": "GET",
+            "data": "",
+            "body_type": "raw"
+          },
+          "columns": [
+            { "selector": "name", "text": "name", "type": "string" },
+            { "selector": "tier", "text": "tier", "type": "string" },
+            { "selector": "residency", "text": "residency", "type": "string" },
+            { "selector": "storage", "text": "storage", "type": "string" },
+            { "selector": "pin", "text": "pin", "type": "string" },
+            { "selector": "last_used_at", "text": "last_used_at", "type": "string" },
+            { "selector": "gpu_index", "text": "gpu_index", "type": "number" },
+            { "selector": "active_requests", "text": "active_requests", "type": "number" },
+            { "selector": "awake", "text": "awake", "type": "boolean" },
+            { "selector": "sleeping", "text": "sleeping", "type": "boolean" }
+          ]
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": { "align": "auto", "filterable": true },
+          "actions": [
+            {
+              "type": "fetch",
+              "title": "Load",
+              "confirmation": "Load ${__data.fields.name} onto a GPU worker?",
+              "fetch": {
+                "method": "POST",
+                "url": "${junctions_url}/admin/load",
+                "headers": [["Content-Type", "application/json"]],
+                "body": "{\"model\":\"${__data.fields.name}\"}"
+              }
+            },
+            {
+              "type": "fetch",
+              "title": "Unload",
+              "confirmation": "Unload ${__data.fields.name} and leave files on disk?",
+              "fetch": {
+                "method": "POST",
+                "url": "${junctions_url}/admin/unload",
+                "headers": [["Content-Type", "application/json"]],
+                "body": "{\"model\":\"${__data.fields.name}\"}"
+              }
+            },
+            {
+              "type": "fetch",
+              "title": "Pin SSD",
+              "confirmation": "Keep ${__data.fields.name} on SSD?",
+              "fetch": {
+                "method": "POST",
+                "url": "${junctions_url}/admin/pin",
+                "headers": [["Content-Type", "application/json"]],
+                "body": "{\"model\":\"${__data.fields.name}\",\"pin\":\"ssd\"}"
+              }
+            },
+            {
+              "type": "fetch",
+              "title": "Move to HDD",
+              "confirmation": "Move ${__data.fields.name} to HDD when the cold store is mounted?",
+              "fetch": {
+                "method": "POST",
+                "url": "${junctions_url}/admin/pin",
+                "headers": [["Content-Type", "application/json"]],
+                "body": "{\"model\":\"${__data.fields.name}\",\"pin\":\"hdd\"}"
+              }
+            },
+            {
+              "type": "fetch",
+              "title": "Clear pin",
+              "confirmation": "Clear the pin on ${__data.fields.name}?",
+              "fetch": {
+                "method": "POST",
+                "url": "${junctions_url}/admin/pin",
+                "headers": [["Content-Type", "application/json"]],
+                "body": "{\"model\":\"${__data.fields.name}\",\"pin\":null}"
+              }
+            },
+            {
+              "type": "infinity",
+              "title": "Pin SSD (Grafana proxy)",
+              "confirmation": "Keep ${__data.fields.name} on SSD?",
+              "infinity": {
+                "method": "POST",
+                "url": "${junctions_url}/admin/pin",
+                "headers": [["Content-Type", "application/json"]],
+                "queryParams": [],
+                "body": "{\"model\":\"${__data.fields.name}\",\"pin\":\"ssd\"}",
+                "datasourceUid": "junctions-admin"
+              }
+            },
+            {
+              "type": "infinity",
+              "title": "Move to HDD (Grafana proxy)",
+              "confirmation": "Move ${__data.fields.name} to HDD when the cold store is mounted?",
+              "infinity": {
+                "method": "POST",
+                "url": "${junctions_url}/admin/pin",
+                "headers": [["Content-Type", "application/json"]],
+                "queryParams": [],
+                "body": "{\"model\":\"${__data.fields.name}\",\"pin\":\"hdd\"}",
+                "datasourceUid": "junctions-admin"
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": { "show": false }
+      }
+    },
+    {
+      "id": 6,
+      "type": "table",
+      "title": "Prometheus model location",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 16 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "junctions_model_location == 1",
+          "instant": true,
+          "format": "table",
+          "legendFormat": "{{model}}"
+        },
+        {
+          "refId": "B",
+          "expr": "junctions_model_tier_code",
+          "instant": true,
+          "format": "table"
+        },
+        {
+          "refId": "C",
+          "expr": "junctions_model_last_used_timestamp_seconds",
+          "instant": true,
+          "format": "table"
+        }
+      ],
+      "transformations": [
+        { "id": "merge", "options": {} },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "__name__": true,
+              "job": true,
+              "instance": true,
+              "service": true
+            },
+            "renameByName": {
+              "model": "Model",
+              "location": "Location",
+              "Value #A": "Present",
+              "Value #B": "Tier code",
+              "Value #C": "Last used"
+            }
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": { "custom": { "align": "auto" } },
+        "overrides": [
+          {
+            "matcher": { "id": "byName", "options": "Last used" },
+            "properties": [{ "id": "unit", "value": "dateTimeFromNow" }]
+          }
+        ]
+      },
+      "options": { "showHeader": true }
+    },
+    {
+      "id": 7,
+      "type": "state-timeline",
+      "title": "GPU / RAM / SSD / HDD location",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 16 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "junctions_model_location == 1",
+          "legendFormat": "{{model}} {{location}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": { "fillOpacity": 80, "lineWidth": 0 },
+          "mappings": []
+        },
+        "overrides": []
+      },
+      "options": {
+        "showValue": "never",
+        "mergeValues": true,
+        "legend": { "displayMode": "list", "placement": "bottom" }
+      }
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Placement tier",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 24 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "junctions_model_tier_code",
+          "legendFormat": "{{model}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "min": 0,
+          "max": 3,
+          "custom": { "drawStyle": "line", "lineInterpolation": "stepAfter", "fillOpacity": 10 }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": { "displayMode": "list", "placement": "bottom" },
+        "tooltip": { "mode": "multi" }
+      }
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Time since last use",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 24 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(time() - junctions_model_last_used_timestamp_seconds) and (junctions_model_last_used_timestamp_seconds > 0)",
+          "legendFormat": "{{model}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": { "drawStyle": "line", "fillOpacity": 10 }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": { "displayMode": "list", "placement": "bottom" },
+        "tooltip": { "mode": "multi" }
+      }
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Request rate by model",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 32 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (model) (rate(junctions_model_requests_total[5m]))",
+          "legendFormat": "{{model}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "custom": { "drawStyle": "line", "fillOpacity": 15 }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": { "displayMode": "list", "placement": "bottom" },
+        "tooltip": { "mode": "multi" }
+      }
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "Load latency",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 32 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.50, sum by (model, le) (rate(junctions_model_load_latency_seconds_bucket[5m])))",
+          "legendFormat": "{{model}} p50"
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.95, sum by (model, le) (rate(junctions_model_load_latency_seconds_bucket[5m])))",
+          "legendFormat": "{{model}} p95"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": { "drawStyle": "line", "fillOpacity": 10 }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": { "displayMode": "list", "placement": "bottom" },
+        "tooltip": { "mode": "multi" }
+      }
+    }
+  ],
+  "refresh": "5s",
+  "schemaVersion": 39,
+  "tags": ["junctions", "vllm"],
+  "templating": {
+    "list": [
+      {
+        "name": "junctions_url",
+        "type": "textbox",
+        "label": "Junctions URL",
+        "query": "http://127.0.0.1:8088",
+        "current": {
+          "selected": true,
+          "text": "http://127.0.0.1:8088",
+          "value": "http://127.0.0.1:8088"
+        },
+        "hide": 0
+      }
+    ]
+  },
+  "time": { "from": "now-6h", "to": "now" },
+  "timepicker": {},
+  "timezone": "browser",
+  "title": "vLLM Junction",
+  "uid": "vllm-junctions",
+  "version": 1
+}
