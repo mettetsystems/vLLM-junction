@@ -22,6 +22,7 @@ from tests.conftest import write_checkpoint
 from tests.fakes import (
     CountingMover,
     FakeLauncher,
+    FakeSemanticRouter,
     FakeUpstream,
     FakeWorkerClient,
     gpu,
@@ -54,6 +55,7 @@ def _stack(
     clock: FakeClock | None = None,
     mover: CountingMover | None = None,
     upstream: FakeUpstream | None = None,
+    router: FakeSemanticRouter | None = None,
 ):
     config = _config(tmp_path, ssd, hdd)
     refresh_catalog(config)
@@ -84,6 +86,7 @@ def _stack(
         workers=workers,
         placement=controller,
         upstream=upstream if upstream is not None else FakeUpstream(),
+        router=router if router is not None else FakeSemanticRouter(),
         refresh=False,
     )
     return catalog, workers, controller, app
@@ -243,10 +246,11 @@ def test_hdd_pin_moves_location_metric(tmp_path: Path) -> None:
         _close(catalog, workers, controller)
 
 
-def test_metrics_leave_auto_routing_disabled(tmp_path: Path) -> None:
+def test_metrics_count_auto_route_against_selected_model(tmp_path: Path) -> None:
     ssd = tmp_path / "ssd"
     write_checkpoint(ssd / "Phi-2")
-    catalog, workers, controller, app = _stack(tmp_path, ssd=ssd)
+    router = FakeSemanticRouter(selected="Phi-2")
+    catalog, workers, controller, app = _stack(tmp_path, ssd=ssd, router=router)
     try:
         with TestClient(app) as client:
             auto = client.post(
@@ -257,11 +261,13 @@ def test_metrics_leave_auto_routing_disabled(tmp_path: Path) -> None:
                 },
             )
             metrics = client.get("/metrics")
-        assert auto.status_code == 400
-        assert auto.json()["error"]["code"] == "explicit_model_required"
+        assert auto.status_code == 200
+        assert auto.headers["x-junctions-selected-model"] == "Phi-2"
         assert metrics.status_code == 200
         assert "junctions/auto" not in metrics.text
-        assert workers.list_workers() == []
+        assert 'junctions_model_requests_total{model="Phi-2"' in metrics.text
+        assert workers.list_workers()
+        assert router.calls
     finally:
         _close(catalog, workers, controller)
 

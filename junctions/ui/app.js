@@ -1,7 +1,9 @@
+const AUTO_MODEL = "junctions/auto";
+
 const state = {
   models: [],
   storage: { ssd_mounted: false, hdd_mounted: false },
-  selected: "",
+  selected: AUTO_MODEL,
 };
 
 const healthPill = document.getElementById("health-pill");
@@ -146,20 +148,22 @@ function renderModels() {
 }
 
 function renderChatModels() {
-  const previous = chatModel.value || state.selected;
+  const previous = chatModel.value || state.selected || AUTO_MODEL;
   chatModel.replaceChildren();
-  const placeholder = document.createElement("option");
-  placeholder.value = "";
-  placeholder.textContent = "Select a catalog model";
-  chatModel.append(placeholder);
+  const auto = document.createElement("option");
+  auto.value = AUTO_MODEL;
+  auto.textContent = "Auto-route (junctions/auto)";
+  chatModel.append(auto);
   for (const model of state.models) {
     const option = document.createElement("option");
     option.value = model.name;
     option.textContent = model.name;
     chatModel.append(option);
   }
-  if (previous && state.models.some((model) => model.name === previous)) {
+  if (previous === AUTO_MODEL || state.models.some((model) => model.name === previous)) {
     chatModel.value = previous;
+  } else {
+    chatModel.value = AUTO_MODEL;
   }
 }
 
@@ -196,8 +200,12 @@ async function refreshModels() {
   const payload = await response.json();
   state.models = payload.data || [];
   state.storage = payload.storage || state.storage;
-  if (state.selected && !state.models.some((model) => model.name === state.selected)) {
-    state.selected = "";
+  if (
+    state.selected &&
+    state.selected !== AUTO_MODEL &&
+    !state.models.some((model) => model.name === state.selected)
+  ) {
+    state.selected = AUTO_MODEL;
   }
   renderStorage();
   renderModels();
@@ -247,13 +255,9 @@ async function sendChat(event) {
   const model = chatModel.value;
   const content = chatInput.value.trim();
   if (!model || !content) return;
-  if (model === "junctions/auto") {
-    showNotice("junctions/auto is not available; choose a catalog model.", true);
-    return;
-  }
 
   chatSend.disabled = true;
-  showNotice(`Sending to ${model}…`);
+  showNotice(model === AUTO_MODEL ? "Routing with junctions/auto…" : `Sending to ${model}…`);
   appendTurn("user", content);
   const reply = appendTurn("assistant", "…");
   chatInput.value = "";
@@ -270,8 +274,9 @@ async function sendChat(event) {
     if (!response.ok) throw new Error(await readError(response));
     const payload = await response.json();
     const text = payload?.choices?.[0]?.message?.content;
+    const served = response.headers.get("x-junctions-selected-model") || model;
     reply.textContent = text || "(empty reply)";
-    showNotice(`Replied from ${model}`);
+    showNotice(model === AUTO_MODEL ? `Auto-routed to ${served}` : `Replied from ${model}`);
     await refreshAll();
   } catch (err) {
     reply.textContent = `Error: ${err.message}`;

@@ -2,7 +2,7 @@
 
 Local Model-as-a-Service control plane for vLLM checkpoints stored on SSD and HDD.
 
-This repository currently contains the project scaffold, worker lifecycle, the idle placement ladder, the OpenAI-compatible API, the model selection UI, and Prometheus/Grafana observability. Semantic Router is a later phase.
+This repository contains the project scaffold, worker lifecycle, the idle placement ladder, the OpenAI-compatible API, the model selection UI, Prometheus/Grafana observability, and Semantic Router auto-routing.
 
 ## Requirements
 
@@ -26,6 +26,8 @@ Defaults live in [`config/junctions.yaml`](config/junctions.yaml):
 - API port: `8088`
 - Idle windows for the placement ladder
 - GPU preference: RTX 5090 first, RTX 2070 for models that fit in 8 GB
+- Semantic Router management URL: `http://127.0.0.1:8080`
+- Default chat model for auto-route fallback: `Phi-2`
 
 Override paths without editing the file:
 
@@ -71,7 +73,9 @@ Junctions is the public endpoint. Start it on the configured host and port (`127
 junctions serve
 ```
 
-Clients send a concrete catalog model name. Junctions promotes that model if it is cold, sleeping, or on HDD, then proxies the request to the matching vLLM worker. Concurrent requests for the same cold model wait on one promotion.
+Clients send a concrete catalog model name, or `junctions/auto`. A catalog name skips routing. `junctions/auto` asks the Semantic Router sidecar which backend to use. Junctions then promotes that model if it is cold, sleeping, or on HDD, and proxies the request to the matching vLLM worker. Concurrent requests for the same cold model wait on one promotion.
+
+If the router is down, Junctions falls back to the last-used catalog model, then `router.default_model` (`Phi-2` by default).
 
 ```bash
 curl http://127.0.0.1:8088/health
@@ -79,13 +83,16 @@ curl http://127.0.0.1:8088/v1/models
 curl http://127.0.0.1:8088/v1/chat/completions \
   -H 'Content-Type: application/json' \
   -d '{"model":"Phi-2","messages":[{"role":"user","content":"hello"}]}'
+curl http://127.0.0.1:8088/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"junctions/auto","messages":[{"role":"user","content":"hello"}]}'
 ```
 
-Supported routes: `/v1/chat/completions`, `/v1/completions`, `/v1/models`, and `/health`. Streaming responses are proxied from the worker. `junctions/auto` is not routed in this phase.
+Supported routes: `/v1/chat/completions`, `/v1/completions`, `/v1/models`, and `/health`. Streaming responses are proxied from the worker.
 
 ## User UI
 
-Open the model picker at [http://127.0.0.1:8088/ui/](http://127.0.0.1:8088/ui/) after `junctions serve`. The page lists catalog models with current tier, residency, storage, and pin. From the table you can load or unload a model, pin it to SSD, or request an HDD move. Chat sends `/v1/chat/completions` against the chosen catalog name.
+Open the model picker at [http://127.0.0.1:8088/ui/](http://127.0.0.1:8088/ui/) after `junctions serve`. The page lists catalog models with current tier, residency, storage, and pin. From the table you can load or unload a model, pin it to SSD, or request an HDD move. Chat sends `/v1/chat/completions` against auto-route or the chosen catalog name.
 
 The UI uses these admin endpoints:
 
@@ -94,7 +101,7 @@ The UI uses these admin endpoints:
 - `POST /admin/unload` — `{"model":"Phi-2"}` stops the worker and leaves files on disk
 - `POST /admin/pin` — `{"model":"Phi-2","pin":"ssd"}`, `"hdd"`, or `null`
 
-An HDD pin moves files as soon as the HDD is mounted. An SSD pin keeps the checkpoint on SSD. `junctions/auto` remains unavailable in this phase.
+An HDD pin moves files as soon as the HDD is mounted. An SSD pin keeps the checkpoint on SSD.
 
 ## Prometheus and Grafana
 
@@ -112,6 +119,16 @@ docker compose -f deploy/docker-compose.yml up
 ```
 
 Prometheus listens on `127.0.0.1:9090`. Grafana listens on [http://127.0.0.1:3000](http://127.0.0.1:3000) and loads the Junctions dashboard. The dashboard table reads `GET /admin/models`. Load, unload, pin SSD, move to HDD, and clear pin POST the same `/admin/load`, `/admin/unload`, and `/admin/pin` endpoints the UI uses.
+
+## Semantic Router
+
+Semantic Router runs as a CPU sidecar. Junctions asks its management preview API (`POST /api/v1/routing/preview` on `http://127.0.0.1:8080`) which backend should serve `junctions/auto`. The sidecar config in [`deploy/semantic-router.yaml`](deploy/semantic-router.yaml) lists Junctions workers as vLLM backends. Worker ports start at `8100`.
+
+```bash
+docker compose -f deploy/docker-compose.yml up
+```
+
+Override the sidecar URL or fallback model with `JUNCTIONS_ROUTER_MANAGEMENT_URL` and `JUNCTIONS_DEFAULT_MODEL`.
 
 ## Tests
 
