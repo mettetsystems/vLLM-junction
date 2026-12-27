@@ -1,0 +1,48 @@
+# Prometheus and Grafana for the local Junctions workstation.
+# Junctions itself stays on the host (`junctions serve`) so it can reach GPUs
+# and the SSD/HDD model roots. Host networking lets these containers scrape
+# 127.0.0.1:8088 without changing the default API bind.
+#
+#   junctions serve
+#   docker compose -f deploy/docker-compose.yml up
+#
+# Grafana: http://127.0.0.1:3000  (anonymous editor; local workstation only)
+# Prometheus: http://127.0.0.1:9090
+
+services:
+  prometheus:
+    image: prom/prometheus:v3.2.1
+    network_mode: host
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --web.listen-address=127.0.0.1:9090
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:12.2.0
+    network_mode: host
+    depends_on:
+      - prometheus
+    environment:
+      GF_SERVER_HTTP_ADDR: 127.0.0.1
+      GF_SERVER_HTTP_PORT: "3000"
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Editor
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_PLUGINS_PREINSTALL: yesoreyeram-infinity-datasource
+      GF_FEATURE_TOGGLES_ENABLE: vizActionsAuth
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    restart: unless-stopped
+
+volumes:
+  prometheus-data:
+  grafana-data:
