@@ -18,6 +18,9 @@ def test_default_config_matches_plan() -> None:
     assert [gpu.match for gpu in config.gpu.preference] == ["5090", "2070"]
     assert config.gpu.preference[1].max_model_fit_gb == 8
     assert config.catalog.database.name == "junctions.sqlite"
+    assert config.runtime.cuda_reserve_gb == 1.0
+    assert config.runtime.sleep_level == 1
+    assert config.runtime.worker_port_start == 8100
 
 
 def test_cli_and_env_override_roots(tmp_path: Path, monkeypatch) -> None:
