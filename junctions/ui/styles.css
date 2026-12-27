@@ -38,6 +38,22 @@ body {
   align-items: flex-start;
 }
 
+.brand {
+  display: flex;
+  gap: 0.9rem;
+  align-items: flex-start;
+  min-width: 0;
+}
+
+.mark {
+  flex: 0 0 auto;
+  width: 88px;
+  height: 64px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: #182033;
+}
+
 .eyebrow {
   margin: 0 0 0.35rem;
   color: var(--accent);
@@ -230,6 +246,8 @@ code {
 @media (max-width: 800px) {
   .top, .panel-head { flex-direction: column; }
   .status-cluster { justify-content: flex-start; }
+  .brand { align-items: center; }
+  .mark { width: 72px; height: 52px; }
 
   table, thead, tbody, th, td, tr { display: block; width: 100%; }
   thead { display: none; }

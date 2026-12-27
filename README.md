@@ -1,4 +1,4 @@
-# vLLM Junctions
+# vLLM Junction
 
 Local Model-as-a-Service control plane for vLLM checkpoints stored on SSD and HDD.
 
@@ -65,13 +65,13 @@ Operator pins can keep a model on SSD or request an HDD move. Promoting a model 
 
 ## OpenAI-compatible API
 
-Junctions is the public endpoint. Start it on the configured host and port (`127.0.0.1:8088` by default):
+vLLM Junction is the public endpoint. Start it on the configured host and port (`127.0.0.1:8088` by default):
 
 ```bash
 junctions serve
 ```
 
-Clients send a concrete catalog model name. Junctions promotes that model if it is cold, sleeping, or on HDD, then proxies the request to the matching vLLM worker. Concurrent requests for the same cold model wait on one promotion.
+Clients send a concrete catalog model name. vLLM Junction promotes that model if it is cold, sleeping, or on HDD, then proxies the request to the matching vLLM worker. Concurrent requests for the same cold model wait on one promotion.
 
 ```bash
 curl http://127.0.0.1:8088/health

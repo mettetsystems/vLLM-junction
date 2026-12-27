@@ -113,14 +113,21 @@ def test_ui_pages_and_assets_are_served(tmp_path: Path) -> None:
             assert root.headers["location"] == "/ui/"
             page = client.get("/ui/")
             assert page.status_code == 200
-            assert "vLLM Junctions" in page.text
+            assert "vLLM Junction" in page.text
+            assert "vLLM Junctions" not in page.text
             assert "Catalog models" in page.text
             assert "junctions/auto" in page.text
+            assert 'src="/ui/logo.svg"' in page.text
+            assert "Railroad junction" in page.text
             css = client.get("/ui/styles.css")
             js = client.get("/ui/app.js")
+            logo = client.get("/ui/logo.svg")
             assert css.status_code == 200
             assert "text/css" in css.headers["content-type"]
             assert js.status_code == 200
+            assert logo.status_code == 200
+            assert "svg" in logo.headers["content-type"]
+            assert "Railroad junction" in logo.text
             assert "/admin/models" in js.text
             assert "/admin/pin" in js.text
             assert "/v1/chat/completions" in js.text

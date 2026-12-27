@@ -14,7 +14,7 @@ from junctions.config import load_config
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="junctions",
-        description="Scan SSD/HDD model roots and persist the vLLM Junctions catalog.",
+        description="Scan SSD/HDD model roots and persist the vLLM Junction catalog.",
     )
     parser.add_argument("--config", type=Path, help="Path to junctions.yaml")
     parser.add_argument("--ssd-root", type=Path, help="Override the SSD model root")

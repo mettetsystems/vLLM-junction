@@ -400,7 +400,7 @@ def create_app(
                 runtime.placement.close()
                 runtime.catalog.close()
 
-    app = FastAPI(title="vLLM Junctions", lifespan=lifespan)
+    app = FastAPI(title="vLLM Junction", lifespan=lifespan)
 
     if should_refresh:
         refresh_catalog(resolved)
