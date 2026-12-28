@@ -47,3 +47,13 @@ runtime:
   vllm_bin: vllm
   start_timeout_s: 120
   sleep_level: 1
+
+# Semantic Router CPU sidecar. junctions/auto asks the management preview
+# API which catalog backend to use. If the sidecar is down, Junctions uses
+# the last-used model, then default_model.
+router:
+  management_url: http://127.0.0.1:8080
+  inference_url: http://127.0.0.1:8899
+  entrypoint: vllm-sr/auto
+  timeout_s: 5
+  default_model: Phi-2

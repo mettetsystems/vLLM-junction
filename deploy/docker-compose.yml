@@ -1,15 +1,30 @@
-# Prometheus and Grafana for the local Junctions workstation.
-# Junctions itself stays on the host (`junctions serve`) so it can reach GPUs
-# and the SSD/HDD model roots. Host networking lets these containers scrape
-# 127.0.0.1:8088 without changing the default API bind.
+# Prometheus, Grafana, and the Semantic Router CPU sidecar for the local
+# Junctions workstation. Junctions itself stays on the host (`junctions serve`)
+# so it can reach GPUs and the SSD/HDD model roots. Host networking lets these
+# containers scrape 127.0.0.1:8088 and lets the router reach worker ports.
 #
 #   junctions serve
 #   docker compose -f deploy/docker-compose.yml up
 #
 # Grafana: http://127.0.0.1:3000  (anonymous editor; local workstation only)
 # Prometheus: http://127.0.0.1:9090
+# Semantic Router management: http://127.0.0.1:8080
+# Semantic Router listener: http://127.0.0.1:8899
 
 services:
+  semantic-router:
+    image: ghcr.io/vllm-project/semantic-router/vllm-sr:v0.5.0
+    network_mode: host
+    entrypoint: ["/app/start-router.sh"]
+    command: ["/app/config.yaml", "/app/.vllm-sr"]
+    environment:
+      VLLM_SR_PLATFORM: cpu
+      VLLM_SR_GATEWAY: standalone
+    volumes:
+      - ./semantic-router.yaml:/app/config.yaml:ro
+      - semantic-router-state:/app/.vllm-sr
+    restart: unless-stopped
+
   prometheus:
     image: prom/prometheus:v3.2.1
     network_mode: host
@@ -46,3 +61,4 @@ services:
 volumes:
   prometheus-data:
   grafana-data:
+  semantic-router-state:

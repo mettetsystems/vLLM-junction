@@ -18,6 +18,7 @@ from tests.conftest import write_checkpoint
 from tests.fakes import (
     CountingMover,
     FakeLauncher,
+    FakeSemanticRouter,
     FakeUpstream,
     FakeWorkerClient,
     ServingLauncher,
@@ -53,6 +54,7 @@ def _stack(
     clock: FakeClock | None = None,
     launcher: FakeLauncher | ServingLauncher | None = None,
     upstream: FakeUpstream | None = None,
+    router: FakeSemanticRouter | None = None,
 ):
     config = _config(tmp_path, ssd, hdd)
     refresh_catalog(config)
@@ -82,12 +84,14 @@ def _stack(
         mover=mover or CountingMover(),
     )
     fake_upstream = upstream if upstream is not None else FakeUpstream()
+    fake_router = router if router is not None else FakeSemanticRouter()
     app = create_app(
         config,
         catalog=catalog,
         workers=workers,
         placement=controller,
         upstream=fake_upstream,
+        router=fake_router,
         refresh=False,
     )
     return config, catalog, workers, controller, chosen_launcher, fake_upstream, app
@@ -123,10 +127,13 @@ def test_health_and_models_list_catalog_without_promotion(tmp_path: Path) -> Non
             assert listed.status_code == 200
             payload = listed.json()
             assert payload["object"] == "list"
-            assert [item["id"] for item in payload["data"]] == ["Phi-2"]
+            assert [item["id"] for item in payload["data"]] == ["junctions/auto", "Phi-2"]
             one = client.get("/v1/models/Phi-2")
             assert one.status_code == 200
             assert one.json()["id"] == "Phi-2"
+            auto = client.get("/v1/models/junctions/auto")
+            assert auto.status_code == 200
+            assert auto.json()["id"] == "junctions/auto"
         assert launcher.started == []
         assert workers.list_workers() == []
     finally:
@@ -394,10 +401,13 @@ def test_concurrent_requests_wait_on_one_cold_promotion(tmp_path: Path) -> None:
         _close(catalog, workers, controller)
 
 
-def test_unknown_model_and_auto_are_rejected(tmp_path: Path) -> None:
+def test_unknown_model_is_rejected_and_explicit_name_skips_router(tmp_path: Path) -> None:
     ssd = tmp_path / "ssd"
     write_checkpoint(ssd / "Phi-2")
-    _cfg, catalog, workers, controller, launcher, upstream, app = _stack(tmp_path, ssd=ssd)
+    router = FakeSemanticRouter(selected="Qwen3-32B")
+    _cfg, catalog, workers, controller, launcher, upstream, app = _stack(
+        tmp_path, ssd=ssd, router=router
+    )
     try:
         with TestClient(app) as client:
             missing = client.post(
@@ -411,10 +421,10 @@ def test_unknown_model_and_auto_are_rejected(tmp_path: Path) -> None:
                     "messages": [{"role": "user", "content": "hi"}],
                 },
             )
-            auto = client.post(
+            explicit = client.post(
                 "/v1/chat/completions",
                 json={
-                    "model": "junctions/auto",
+                    "model": "Phi-2",
                     "messages": [{"role": "user", "content": "hi"}],
                 },
             )
@@ -423,10 +433,10 @@ def test_unknown_model_and_auto_are_rejected(tmp_path: Path) -> None:
         assert missing.json()["error"]["code"] == "missing_model"
         assert unknown.status_code == 404
         assert unknown.json()["error"]["code"] == "model_not_found"
-        assert auto.status_code == 400
-        assert auto.json()["error"]["code"] == "explicit_model_required"
-        assert [item["id"] for item in listed.json()["data"]] == ["Phi-2"]
-        assert launcher.started == []
-        assert upstream.calls == []
+        assert explicit.status_code == 200
+        assert router.calls == []
+        assert [item["id"] for item in listed.json()["data"]] == ["junctions/auto", "Phi-2"]
+        assert launcher.started
+        assert json.loads(upstream.calls[0]["body"])["model"] == "Phi-2"
     finally:
         _close(catalog, workers, controller)

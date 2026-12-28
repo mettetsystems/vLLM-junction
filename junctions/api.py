@@ -1,4 +1,4 @@
-"""OpenAI-compatible API: promote a catalog model, then proxy to its vLLM worker."""
+"""OpenAI-compatible API: route junctions/auto, promote a catalog model, then proxy."""
 
 from __future__ import annotations
 
@@ -29,6 +29,15 @@ from junctions.placement import (
     hdd_is_mounted,
     ssd_is_mounted,
 )
+from junctions.router import (
+    AUTO_MODEL_ID,
+    SELECTED_MODEL_HEADER,
+    HttpSemanticRouter,
+    RouterError,
+    SemanticRouter,
+    is_auto_model,
+    resolve_auto_model,
+)
 from junctions.workers import (
     PlacementCapacityError,
     WorkerError,
@@ -36,7 +45,6 @@ from junctions.workers import (
     WorkerRecord,
 )
 
-AUTO_MODEL_ID = "junctions/auto"
 CHAT_PATH = "/v1/chat/completions"
 COMPLETIONS_PATH = "/v1/completions"
 UI_DIR = Path(__file__).resolve().parent / "ui"
@@ -174,6 +182,7 @@ class ApiRuntime:
     placement: PlacementController
     upstream: Upstream
     metrics: JunctionsMetrics
+    router: SemanticRouter
     owns_runtime: bool
 
 
@@ -229,6 +238,15 @@ def _model_card(view: ModelView) -> dict[str, Any]:
         "id": view.entry.name,
         "object": "model",
         "created": _unix_created(view.entry.first_seen_at),
+        "owned_by": "junctions",
+    }
+
+
+def _auto_model_card() -> dict[str, Any]:
+    return {
+        "id": AUTO_MODEL_ID,
+        "object": "model",
+        "created": int(datetime.now(timezone.utc).timestamp()),
         "owned_by": "junctions",
     }
 
@@ -315,15 +333,7 @@ def _require_model_name(payload: dict[str, Any]) -> str:
         )
     if not isinstance(raw, str):
         raise ApiError(400, "model must be a string", param="model")
-    name = raw.strip()
-    if name == AUTO_MODEL_ID:
-        raise ApiError(
-            400,
-            "junctions/auto is not available; specify a catalog model name",
-            param="model",
-            code="explicit_model_required",
-        )
-    return name
+    return raw.strip()
 
 
 def _error_response(exc: ApiError) -> JSONResponse:
@@ -370,6 +380,8 @@ def _map_runtime_error(exc: BaseException) -> ApiError:
         return ApiError(503, message, error_type="server_error", code="placement_error")
     if isinstance(exc, PlacementCapacityError):
         return ApiError(503, str(exc), error_type="server_error", code="capacity_error")
+    if isinstance(exc, RouterError):
+        return ApiError(503, str(exc), error_type="server_error", code="router_error")
     if isinstance(exc, WorkerError):
         return ApiError(502, str(exc), error_type="server_error", code="worker_error")
     if isinstance(exc, httpx.HTTPError):
@@ -390,6 +402,7 @@ def create_app(
     placement: PlacementController | None = None,
     upstream: Upstream | None = None,
     metrics: JunctionsMetrics | None = None,
+    router: SemanticRouter | None = None,
     refresh: bool | None = None,
 ) -> FastAPI:
     """Build the Junctions ASGI app. Tests inject catalog, workers, and a fake upstream."""
@@ -430,6 +443,12 @@ def create_app(
         placement=owned_placement,
         upstream=upstream or HttpUpstream(),
         metrics=metrics or JunctionsMetrics(),
+        router=router
+        or HttpSemanticRouter(
+            resolved.router.management_url,
+            entrypoint=resolved.router.entrypoint,
+            timeout_s=resolved.router.timeout_s,
+        ),
         owns_runtime=owns_runtime,
     )
 
@@ -445,6 +464,7 @@ def create_app(
             "models": len(models),
             "workers": len(workers_now),
             "port": runtime.config.api.port,
+            "auto_model": AUTO_MODEL_ID,
         }
 
     @app.get("/metrics")
@@ -459,22 +479,15 @@ def create_app(
     @app.get("/v1/models")
     async def list_models(request: Request) -> dict[str, Any]:
         runtime: ApiRuntime = request.app.state.runtime
-        cards = [_model_card(view) for view in runtime.placement.list_views()]
+        cards = [_auto_model_card(), *[_model_card(view) for view in runtime.placement.list_views()]]
         return {"object": "list", "data": cards}
 
     @app.get("/v1/models/{model_id:path}")
     async def get_model(model_id: str, request: Request) -> JSONResponse:
         runtime: ApiRuntime = request.app.state.runtime
         name = model_id.strip()
-        if name == AUTO_MODEL_ID:
-            return _error_response(
-                ApiError(
-                    400,
-                    "junctions/auto is not available; specify a catalog model name",
-                    param="model",
-                    code="explicit_model_required",
-                )
-            )
+        if is_auto_model(name):
+            return JSONResponse(_auto_model_card())
         try:
             view = runtime.placement.view(name)
         except PlacementError as exc:
@@ -573,12 +586,27 @@ async def _proxy_completion(request: Request, path: str) -> Response:
     began = False
     handed_off = False
     started = time.perf_counter()
-    runtime.metrics.inc_request(model_name, path)
+    selected_header: str | None = None
     try:
+        if is_auto_model(model_name):
+            decision = await resolve_auto_model(
+                payload,
+                router=runtime.router,
+                views=runtime.placement.list_views(),
+                default_model=runtime.config.router.default_model,
+            )
+            model_name = decision.model_name
+            selected_header = model_name
+            payload = dict(payload)
+            payload["model"] = model_name
+            raw = json.dumps(payload).encode("utf-8")
+        runtime.metrics.inc_request(model_name, path)
         worker = await asyncio.to_thread(runtime.placement.begin_request, model_name)
         began = True
         runtime.metrics.observe_load(model_name, time.perf_counter() - started)
-        response = await _forward(runtime, worker, path, request, raw, stream)
+        response = await _forward(
+            runtime, worker, path, request, raw, stream, selected_model=selected_header
+        )
         if isinstance(response, StreamingResponse):
             handed_off = True
         return response
@@ -598,6 +626,7 @@ async def _forward(
     request: Request,
     body: bytes,
     stream: bool,
+    selected_model: str | None = None,
 ) -> Response:
     headers = {
         "content-type": request.headers.get("content-type", "application/json"),
@@ -624,6 +653,8 @@ async def _forward(
         for key, value in result.headers.items()
         if key.lower() not in {"content-type", "content-length"}
     }
+    if selected_model:
+        extra_headers[SELECTED_MODEL_HEADER] = selected_model
     if stream and result.stream is not None:
         model_name = worker.model_name
 

@@ -17,16 +17,45 @@ def test_prometheus_scrapes_junctions_metrics() -> None:
     assert "127.0.0.1:8088" in targets
 
 
-def test_compose_ships_prometheus_and_grafana() -> None:
+def test_compose_ships_prometheus_grafana_and_semantic_router() -> None:
     payload = yaml.safe_load((DEPLOY / "docker-compose.yml").read_text(encoding="utf-8"))
     services = payload["services"]
     assert "prometheus" in services
     assert "grafana" in services
+    assert "semantic-router" in services
     assert services["prometheus"]["network_mode"] == "host"
     assert services["grafana"]["network_mode"] == "host"
+    router = services["semantic-router"]
+    assert router["network_mode"] == "host"
+    assert "vllm-sr" in router["image"]
+    assert router["environment"]["VLLM_SR_PLATFORM"] == "cpu"
     grafana_env = services["grafana"]["environment"]
     plugin = grafana_env["GF_PLUGINS_PREINSTALL"]
     assert "infinity" in plugin
+
+
+def test_semantic_router_config_lists_junctions_workers_as_backends() -> None:
+    payload = yaml.safe_load((DEPLOY / "semantic-router.yaml").read_text(encoding="utf-8"))
+    names = {item["name"] for item in payload["providers"]["models"]}
+    assert names == {"Phi-2", "Qwen3-32B"}
+    endpoints = {
+        ref["endpoint"]
+        for item in payload["providers"]["models"]
+        for ref in item["backend_refs"]
+    }
+    assert endpoints == {"127.0.0.1:8100", "127.0.0.1:8101"}
+    providers = {
+        ref["provider"]
+        for item in payload["providers"]["models"]
+        for ref in item["backend_refs"]
+    }
+    assert providers == {"vllm"}
+    entry_names = {
+        name
+        for item in payload["entrypoints"]
+        for name in item["model_names"]
+    }
+    assert "vllm-sr/auto" in entry_names
 
 
 def test_grafana_dashboard_covers_state_and_admin_pins() -> None:

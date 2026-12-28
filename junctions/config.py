@@ -68,6 +68,15 @@ class RuntimeConfig:
 
 
 @dataclass(frozen=True)
+class RouterConfig:
+    management_url: str = "http://127.0.0.1:8080"
+    inference_url: str = "http://127.0.0.1:8899"
+    entrypoint: str = "vllm-sr/auto"
+    timeout_s: float = 5.0
+    default_model: str = "Phi-2"
+
+
+@dataclass(frozen=True)
 class JunctionsConfig:
     ssd_root: Path | None
     hdd_root: Path | None
@@ -76,6 +85,7 @@ class JunctionsConfig:
     gpu: GpuConfig
     catalog: CatalogConfig
     runtime: RuntimeConfig = field(default_factory=RuntimeConfig)
+    router: RouterConfig = field(default_factory=RouterConfig)
     source_path: Path | None = None
     project_root: Path = field(default_factory=lambda: PACKAGE_ROOT)
 
@@ -166,6 +176,7 @@ def load_config(
     gpu_raw = data.get("gpu") or {}
     catalog_raw = data.get("catalog") or {}
     runtime_raw = data.get("runtime") or {}
+    router_raw = data.get("router") or {}
 
     resolved_ssd = _as_path(data.get("ssd_root", DEFAULT_SSD_ROOT))
     resolved_hdd = _as_path(data.get("hdd_root"))
@@ -173,6 +184,8 @@ def load_config(
     env_ssd = _env_path("JUNCTIONS_SSD_ROOT")
     env_hdd = _env_path("JUNCTIONS_HDD_ROOT")
     env_db = os.environ.get("JUNCTIONS_CATALOG_DB")
+    env_router = os.environ.get("JUNCTIONS_ROUTER_MANAGEMENT_URL")
+    env_default_model = os.environ.get("JUNCTIONS_DEFAULT_MODEL")
 
     if env_ssd is not _MISSING:
         resolved_ssd = env_ssd  # type: ignore[assignment]
@@ -214,6 +227,18 @@ def load_config(
             vllm_bin=str(runtime_raw.get("vllm_bin", "vllm")),
             start_timeout_s=float(runtime_raw.get("start_timeout_s", 120.0)),
             sleep_level=int(runtime_raw.get("sleep_level", 1)),
+        ),
+        router=RouterConfig(
+            management_url=str(
+                env_router
+                or router_raw.get("management_url", "http://127.0.0.1:8080")
+            ),
+            inference_url=str(router_raw.get("inference_url", "http://127.0.0.1:8899")),
+            entrypoint=str(router_raw.get("entrypoint", "vllm-sr/auto")),
+            timeout_s=float(router_raw.get("timeout_s", 5.0)),
+            default_model=str(
+                env_default_model or router_raw.get("default_model", "Phi-2")
+            ),
         ),
         source_path=config_path,
         project_root=project_root,
