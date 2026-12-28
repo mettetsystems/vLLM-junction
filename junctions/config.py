@@ -56,6 +56,18 @@ class CatalogConfig:
 
 
 @dataclass(frozen=True)
+class RuntimeConfig:
+    cuda_reserve_gb: float = 1.0
+    ram_reserve_gb: float = 8.0
+    kv_overhead_gb: float = 1.0
+    worker_host: str = "127.0.0.1"
+    worker_port_start: int = 8100
+    vllm_bin: str = "vllm"
+    start_timeout_s: float = 120.0
+    sleep_level: int = 1
+
+
+@dataclass(frozen=True)
 class JunctionsConfig:
     ssd_root: Path | None
     hdd_root: Path | None
@@ -63,6 +75,7 @@ class JunctionsConfig:
     idle: IdleWindows
     gpu: GpuConfig
     catalog: CatalogConfig
+    runtime: RuntimeConfig = field(default_factory=RuntimeConfig)
     source_path: Path | None = None
     project_root: Path = field(default_factory=lambda: PACKAGE_ROOT)
 
@@ -152,6 +165,7 @@ def load_config(
     api_raw = data.get("api") or {}
     gpu_raw = data.get("gpu") or {}
     catalog_raw = data.get("catalog") or {}
+    runtime_raw = data.get("runtime") or {}
 
     resolved_ssd = _as_path(data.get("ssd_root", DEFAULT_SSD_ROOT))
     resolved_hdd = _as_path(data.get("hdd_root"))
@@ -190,6 +204,16 @@ def load_config(
         catalog=CatalogConfig(
             database=db_path,
             scan_depth=int(catalog_raw.get("scan_depth", DEFAULT_SCAN_DEPTH)),
+        ),
+        runtime=RuntimeConfig(
+            cuda_reserve_gb=float(runtime_raw.get("cuda_reserve_gb", 1.0)),
+            ram_reserve_gb=float(runtime_raw.get("ram_reserve_gb", 8.0)),
+            kv_overhead_gb=float(runtime_raw.get("kv_overhead_gb", 1.0)),
+            worker_host=str(runtime_raw.get("worker_host", "127.0.0.1")),
+            worker_port_start=int(runtime_raw.get("worker_port_start", 8100)),
+            vllm_bin=str(runtime_raw.get("vllm_bin", "vllm")),
+            start_timeout_s=float(runtime_raw.get("start_timeout_s", 120.0)),
+            sleep_level=int(runtime_raw.get("sleep_level", 1)),
         ),
         source_path=config_path,
         project_root=project_root,

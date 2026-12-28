@@ -388,7 +388,7 @@ class Catalog:
     def __init__(self, database: Path):
         self.database = Path(database)
         self.database.parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(self.database)
+        self._conn = sqlite3.connect(self.database, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA foreign_keys = ON")
         self.initialize()
@@ -540,6 +540,41 @@ class Catalog:
             query += " WHERE present = 1"
         query += " ORDER BY storage, name, path"
         return [self._row_to_entry(row) for row in self._conn.execute(query)]
+
+    def get_by_id(self, model_id: int) -> CatalogEntry | None:
+        row = self._conn.execute("SELECT * FROM models WHERE id = ?", (model_id,)).fetchone()
+        return self._row_to_entry(row) if row is not None else None
+
+    def find_by_name(self, name: str, *, present_only: bool = True) -> list[CatalogEntry]:
+        query = "SELECT * FROM models WHERE name = ?"
+        if present_only:
+            query += " AND present = 1"
+        query += " ORDER BY CASE storage WHEN 'ssd' THEN 0 ELSE 1 END, path"
+        return [self._row_to_entry(row) for row in self._conn.execute(query, (name,))]
+
+    def relocate(self, model_id: int, new_path: str, storage: str) -> CatalogEntry:
+        if storage not in {"ssd", "hdd"}:
+            raise ValueError(f"unsupported storage: {storage}")
+        conflict = self._conn.execute(
+            "SELECT id FROM models WHERE path = ? AND id != ?",
+            (new_path, model_id),
+        ).fetchone()
+        if conflict is not None:
+            self._conn.execute("DELETE FROM models WHERE id = ?", (int(conflict["id"]),))
+        now = utc_now()
+        self._conn.execute(
+            """
+            UPDATE models
+            SET path = ?, storage = ?, present = 1, last_seen_at = ?
+            WHERE id = ?
+            """,
+            (new_path, storage, now, model_id),
+        )
+        self._conn.commit()
+        entry = self.get_by_id(model_id)
+        if entry is None:
+            raise KeyError(f"catalog model {model_id} not found after relocate")
+        return entry
 
     def skipped(self) -> list[SkippedArtifact]:
         rows = self._conn.execute(

@@ -16,6 +16,9 @@ dependencies = [
 dev = [
     "pytest>=8.0",
 ]
+gpu = [
+    "nvidia-ml-py>=12.0",
+]
 
 [project.scripts]
 junctions = "junctions.__main__:main"

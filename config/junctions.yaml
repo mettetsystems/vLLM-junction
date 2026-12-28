@@ -36,3 +36,14 @@ gpu:
 catalog:
   database: data/junctions.sqlite
   scan_depth: 4
+
+# Worker packing and sleep defaults. NVML is used when a GPU is present.
+runtime:
+  cuda_reserve_gb: 1.0
+  ram_reserve_gb: 8.0
+  kv_overhead_gb: 1.0
+  worker_host: 127.0.0.1
+  worker_port_start: 8100
+  vllm_bin: vllm
+  start_timeout_s: 120
+  sleep_level: 1
