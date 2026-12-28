@@ -1,0 +1,28 @@
+# Bytecode and packaging
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+dist/
+build/
+
+# Virtual environments
+.venv/
+venv/
+
+# Test and type caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Local catalog state
+data/
+*.sqlite
+*.sqlite-journal
+*.db
+
+# Editor
+.idea/
+.vscode/

@@ -1,0 +1,38 @@
+# vLLM Junctions defaults for the target workstation.
+# Override roots with JUNCTIONS_SSD_ROOT / JUNCTIONS_HDD_ROOT, or pass
+# --ssd-root / --hdd-root. Missing mounts are skipped; they are not required.
+
+ssd_root: /run/media/ojoseph/model-repo
+# HDD is usually sdb and is not always mounted. Leave unset until then.
+hdd_root: null
+
+api:
+  host: 127.0.0.1
+  port: 8088
+
+# Placement ladder windows. Values are recorded here for later phases.
+# in_use: queried in the last few minutes
+# high_traffic: used within the last hour or day
+# low_traffic: idle more than a day
+# cold: idle multiple days
+idle:
+  in_use_minutes: 5
+  high_traffic_hours: 1
+  high_traffic_days: 1
+  low_traffic_days: 1
+  cold_days: 3
+
+# Prefer the 5090; use the 2070 for models that fit in 8 GB.
+gpu:
+  preference:
+    - match: "5090"
+      role: primary
+      vram_gb: 32
+    - match: "2070"
+      role: overflow
+      vram_gb: 8
+      max_model_fit_gb: 8
+
+catalog:
+  database: data/junctions.sqlite
+  scan_depth: 4
