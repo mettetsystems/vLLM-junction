@@ -2,7 +2,7 @@
 
 Local Model-as-a-Service control plane for vLLM checkpoints stored on SSD and HDD.
 
-This repository currently contains the project scaffold, worker lifecycle, the idle placement ladder, the OpenAI-compatible API, and the model selection UI. Grafana and Semantic Router are later phases.
+This repository currently contains the project scaffold, worker lifecycle, the idle placement ladder, the OpenAI-compatible API, the model selection UI, and Prometheus/Grafana observability. Semantic Router is a later phase.
 
 ## Requirements
 
@@ -95,6 +95,23 @@ The UI uses these admin endpoints:
 - `POST /admin/pin` — `{"model":"Phi-2","pin":"ssd"}`, `"hdd"`, or `null`
 
 An HDD pin moves files as soon as the HDD is mounted. An SSD pin keeps the checkpoint on SSD. `junctions/auto` remains unavailable in this phase.
+
+## Prometheus and Grafana
+
+`junctions serve` exports Prometheus metrics at [http://127.0.0.1:8088/metrics](http://127.0.0.1:8088/metrics):
+
+- per-model tier and last-used timestamp
+- GPU, RAM, SSD, or HDD location
+- request counters for `/v1/chat/completions` and `/v1/completions`
+- load latency while a model is promoted, woken, or confirmed ready
+
+Start the scrape stack from the repository root after Junctions is serving:
+
+```bash
+docker compose -f deploy/docker-compose.yml up
+```
+
+Prometheus listens on `127.0.0.1:9090`. Grafana listens on [http://127.0.0.1:3000](http://127.0.0.1:3000) and loads the Junctions dashboard. The dashboard table reads `GET /admin/models`. Load, unload, pin SSD, move to HDD, and clear pin POST the same `/admin/load`, `/admin/unload`, and `/admin/pin` endpoints the UI uses.
 
 ## Tests
 
