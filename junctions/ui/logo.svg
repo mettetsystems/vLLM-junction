@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 88 64" role="img" aria-labelledby="junction-logo-title">
+  <title id="junction-logo-title">Railroad junction</title>
+  <rect width="88" height="64" rx="12" fill="#182033"/>
+  <!-- ties: through route -->
+  <g fill="#8a6a45">
+    <rect x="8" y="34" width="5" height="18" rx="0.6"/>
+    <rect x="18" y="34" width="5" height="18" rx="0.6"/>
+    <rect x="28" y="34" width="5" height="18" rx="0.6"/>
+    <rect x="40" y="34" width="5" height="18" rx="0.6"/>
+    <rect x="52" y="34" width="5" height="18" rx="0.6"/>
+    <rect x="64" y="34" width="5" height="18" rx="0.6"/>
+    <rect x="76" y="34" width="5" height="18" rx="0.6"/>
+  </g>
+  <!-- ties: diverging route -->
+  <g fill="#8a6a45">
+    <rect x="46" y="22" width="5" height="16" rx="0.6" transform="rotate(-28 48.5 30)"/>
+    <rect x="56" y="14" width="5" height="16" rx="0.6" transform="rotate(-32 58.5 22)"/>
+    <rect x="66" y="8" width="5" height="16" rx="0.6" transform="rotate(-34 68.5 16)"/>
+    <rect x="76" y="4" width="5" height="16" rx="0.6" transform="rotate(-36 78.5 12)"/>
+  </g>
+  <!-- through rails -->
+  <g fill="none" stroke="#d7e4f5" stroke-width="2.4" stroke-linecap="round">
+    <path d="M6 38 H82"/>
+    <path d="M6 48 H82"/>
+  </g>
+  <!-- diverging rails peeling off the through track -->
+  <g fill="none" stroke="#6ee7c5" stroke-width="2.4" stroke-linecap="round">
+    <path d="M34 38 C48 38, 56 28, 70 16 C76 11, 80 9, 84 8"/>
+    <path d="M38 48 C52 48, 60 36, 74 24 C79 19, 82 16, 86 14"/>
+  </g>
+  <!-- switch point -->
+  <circle cx="34" cy="38" r="2.1" fill="#f0c36a"/>
+</svg>

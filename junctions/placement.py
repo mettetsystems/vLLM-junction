@@ -396,6 +396,17 @@ class PlacementController:
             state = self.store.get(model_name) or state
         return state
 
+    def unload(self, model_name: str) -> PlacementState:
+        """Stop a resident worker and leave checkpoint files on disk."""
+
+        lock = self._lock_for(model_name)
+        with lock:
+            view = self.view(model_name)
+            if view.state.active_requests > 0:
+                raise PlacementError(f"cannot unload in-use model: {model_name}")
+            self._demote_to_disk(model_name)
+            return self._state_for(self._entry(model_name))
+
     def begin_request(self, model_name: str) -> WorkerRecord:
         worker = self.promote(model_name)
         state = self.store.get(model_name)
