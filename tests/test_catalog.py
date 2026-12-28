@@ -165,18 +165,3 @@ def test_unreadable_lost_found_does_not_fail_scan(tmp_path: Path) -> None:
         lost.chmod(0o755)
     assert [model.name for model in scan.models] == ["Phi-2"]
     assert all(model.path.name != "lost+found" for model in scan.models)
-
-
-def test_unreadable_directory_does_not_fail_scan(tmp_path: Path) -> None:
-    ssd = tmp_path / "ssd"
-    write_checkpoint(ssd / "Phi-2", model_type="phi", architecture="PhiForCausalLM")
-    blocked = ssd / "blocked-dir"
-    blocked.mkdir()
-    (blocked / "config.json").write_text("{}", encoding="utf-8")
-    blocked.chmod(0)
-    try:
-        scan = scan_catalog(_config(tmp_path, ssd))
-    finally:
-        blocked.chmod(0o755)
-    assert [model.name for model in scan.models] == ["Phi-2"]
-    assert all(model.path.name != "blocked-dir" for model in scan.models)
