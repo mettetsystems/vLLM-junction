@@ -133,6 +133,18 @@ class CatalogEntry:
     last_seen_at: str
 
 
+# Filesystem metadata dirs that are never model checkpoints. lost+found is
+# root-owned on the workstation SSD and raises PermissionError if scanned.
+SKIP_DIR_NAMES = {"lost+found"}
+
+
+def _safe_is_file(path: Path) -> bool:
+    try:
+        return path.is_file()
+    except OSError:
+        return False
+
+
 def _read_json(path: Path) -> dict | None:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -143,11 +155,12 @@ def _read_json(path: Path) -> dict | None:
 
 def _iter_files(directory: Path) -> Iterator[Path]:
     try:
-        for child in directory.iterdir():
-            if child.is_file():
-                yield child
+        children = list(directory.iterdir())
     except OSError:
         return
+    for child in children:
+        if _safe_is_file(child):
+            yield child
 
 
 def _weight_files(directory: Path) -> list[Path]:
@@ -240,10 +253,10 @@ def classify_directory(directory: Path) -> tuple[str, dict | None, list[Path]]:
     """
 
     config_path = directory / "config.json"
-    config = _read_json(config_path) if config_path.is_file() else None
+    config = _read_json(config_path) if _safe_is_file(config_path) else None
     weights = _weight_files(directory)
     gguf = _gguf_files(directory)
-    has_index = (directory / "model_index.json").is_file()
+    has_index = _safe_is_file(directory / "model_index.json")
 
     if _is_diffusion(directory, config) or has_index:
         return "skip:diffusion", config, weights
@@ -325,6 +338,8 @@ def scan_root(root: Path | None, storage: str, scan_depth: int) -> RootScan:
     seen_real: set[Path] = set()
 
     def visit(directory: Path, depth: int, cache_root: Path | None) -> None:
+        if directory.name in SKIP_DIR_NAMES:
+            return
         try:
             real = directory.resolve()
         except OSError:
@@ -340,7 +355,10 @@ def scan_root(root: Path | None, storage: str, scan_depth: int) -> RootScan:
                 visit(snapshots[0], depth + 1, directory)
                 return
 
-        verdict, config, weights = classify_directory(directory)
+        try:
+            verdict, config, weights = classify_directory(directory)
+        except OSError:
+            return
         if verdict == "checkpoint":
             result.models.append(
                 DiscoveredModel(
@@ -367,7 +385,13 @@ def scan_root(root: Path | None, storage: str, scan_depth: int) -> RootScan:
         except OSError:
             return
         for child in children:
-            if child.is_dir() and not child.name.startswith("."):
+            if child.name in SKIP_DIR_NAMES or child.name.startswith("."):
+                continue
+            try:
+                is_dir = child.is_dir()
+            except OSError:
+                continue
+            if is_dir:
                 visit(child, depth + 1, cache_root)
 
     visit(resolved, 0, None)
