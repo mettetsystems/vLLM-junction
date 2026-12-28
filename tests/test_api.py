@@ -33,6 +33,7 @@ def _config(tmp_path: Path, ssd: Path, hdd: Path | None = None):
         ssd_root=ssd,
         hdd_root=hdd if hdd is not None else "",
         database=tmp_path / "junctions.sqlite",
+        extra_roots=[],
     )
 
 
@@ -162,6 +163,33 @@ def test_chat_completions_promotes_then_proxies(tmp_path: Path) -> None:
         assert upstream.calls[0]["url"] == f"{worker.endpoint}/v1/chat/completions"
         assert json.loads(upstream.calls[0]["body"])["model"] == "Phi-2"
         assert controller.view("Phi-2").state.active_requests == 0
+    finally:
+        _close(catalog, workers, controller)
+
+
+def test_image_generations_promotes_then_proxies(tmp_path: Path) -> None:
+    ssd = tmp_path / "ssd"
+    flux = ssd / "FLUX.1-schnell"
+    flux.mkdir(parents=True)
+    (flux / "model_index.json").write_text('{"_class_name":"FluxPipeline"}', encoding="utf-8")
+    (flux / "transformer").mkdir()
+    (flux / "transformer" / "diffusion_pytorch_model.safetensors").write_bytes(b"weights")
+    upstream = FakeUpstream(body=b'{"created":0,"data":[{"b64_json":"abc"}]}')
+    _cfg, catalog, workers, controller, launcher, _upstream, app = _stack(
+        tmp_path, ssd=ssd, upstream=upstream
+    )
+    try:
+        with TestClient(app) as client:
+            response = client.post(
+                "/v1/images/generations",
+                json={"model": "FLUX.1-schnell", "prompt": "a small owl figurine"},
+            )
+        assert response.status_code == 200
+        assert response.json()["data"][0]["b64_json"] == "abc"
+        assert len(launcher.started) == 1
+        worker = workers.get("FLUX.1-schnell")
+        assert worker is not None
+        assert upstream.calls[0]["url"] == f"{worker.endpoint}/v1/images/generations"
     finally:
         _close(catalog, workers, controller)
 

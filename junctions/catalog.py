@@ -163,8 +163,17 @@ def _iter_files(directory: Path) -> Iterator[Path]:
             yield child
 
 
-def _weight_files(directory: Path) -> list[Path]:
+def _weight_files(directory: Path, *, recursive: bool = False) -> list[Path]:
     weights: list[Path] = []
+    if recursive:
+        try:
+            candidates = directory.rglob("*")
+        except OSError:
+            return weights
+        for path in candidates:
+            if path.suffix.lower() in WEIGHT_SUFFIXES and _safe_is_file(path):
+                weights.append(path)
+        return weights
     for path in _iter_files(directory):
         suffix = path.suffix.lower()
         if suffix in WEIGHT_SUFFIXES:
@@ -173,7 +182,13 @@ def _weight_files(directory: Path) -> list[Path]:
 
 
 def _gguf_files(directory: Path) -> list[Path]:
-    return [path for path in _iter_files(directory) if path.suffix.lower() == GGUF_SUFFIX]
+    files = [
+        path
+        for path in _iter_files(directory)
+        if path.suffix.lower() == GGUF_SUFFIX and "mmproj" not in path.name.lower()
+    ]
+    preferred = [path for path in files if "q4_k_m" in path.name.lower()]
+    return preferred or files
 
 
 def _size_bytes(paths: Iterable[Path]) -> int:
@@ -239,11 +254,32 @@ def _is_transformers_config(config: dict | None) -> bool:
 
 def _weight_format(weights: list[Path]) -> str:
     suffixes = {path.suffix.lower() for path in weights}
+    if ".gguf" in suffixes:
+        return "gguf"
     if ".safetensors" in suffixes:
         return "safetensors"
     if suffixes & {".bin", ".pt", ".pth"}:
         return "pytorch"
     return "unknown"
+
+
+def is_image_model(*, weight_format: str | None = None, model_type: str | None = None) -> bool:
+    if (weight_format or "").lower() == "diffusers":
+        return True
+    return str(model_type or "").lower() in DIFFUSION_MODEL_TYPES
+
+
+def is_gguf_model(*, weight_format: str | None = None) -> bool:
+    return (weight_format or "").lower() == "gguf"
+
+
+def resolve_gguf_file(path: Path) -> Path:
+    if path.is_file() and path.suffix.lower() == GGUF_SUFFIX:
+        return path
+    files = _gguf_files(path)
+    if not files:
+        raise FileNotFoundError(f"no GGUF weights in {path}")
+    return files[0]
 
 
 def classify_directory(directory: Path) -> tuple[str, dict | None, list[Path]]:
@@ -258,22 +294,25 @@ def classify_directory(directory: Path) -> tuple[str, dict | None, list[Path]]:
     gguf = _gguf_files(directory)
     has_index = _safe_is_file(directory / "model_index.json")
 
-    if _is_diffusion(directory, config) or has_index:
-        return "skip:diffusion", config, weights
-    if gguf and not weights:
-        return "skip:gguf-only", config, weights
-    if config is None and not weights and not gguf and not has_index:
-        return "ignore", None, weights
     if _is_asr(config):
         return "skip:asr", config, weights
+    if _is_diffusion(directory, config) or has_index:
+        image_weights = _weight_files(directory, recursive=True)
+        if image_weights or has_index:
+            return "checkpoint", config, image_weights
+        return "skip:incomplete", config, weights
+    if gguf and not weights:
+        return "checkpoint", config, gguf
+    if config is None and not weights and not gguf and not has_index:
+        return "ignore", None, weights
     if config is not None and weights and _is_transformers_config(config):
         return "checkpoint", config, weights
     if config is not None and not weights:
         if gguf:
-            return "skip:gguf-only", config, weights
+            return "checkpoint", config, gguf
         return "skip:incomplete", config, weights
     if gguf:
-        return "skip:gguf-only", config, weights
+        return "checkpoint", config, gguf
     if config is not None and weights:
         return "skip:non-llm", config, weights
     return "ignore", config, weights
@@ -360,14 +399,22 @@ def scan_root(root: Path | None, storage: str, scan_depth: int) -> RootScan:
         except OSError:
             return
         if verdict == "checkpoint":
+            weight_format = _weight_format(weights)
+            model_type = str(config.get("model_type")) if config and config.get("model_type") else None
+            if weight_format != "gguf" and (
+                _safe_is_file(directory / "model_index.json") or _is_diffusion(directory, config)
+            ):
+                weight_format = "diffusers"
+                if model_type is None:
+                    model_type = "flux" if "flux" in directory.name.lower() else "diffusers"
             result.models.append(
                 DiscoveredModel(
                     name=_model_name(directory, cache_root),
                     path=directory.resolve(),
                     storage=storage,
                     architecture=(_architectures(config)[0] if config and _architectures(config) else None),
-                    model_type=(str(config.get("model_type")) if config and config.get("model_type") else None),
-                    weight_format=_weight_format(weights),
+                    model_type=model_type,
+                    weight_format=weight_format,
                     size_bytes=_size_bytes(weights),
                 )
             )
@@ -403,6 +450,8 @@ def scan_catalog(config: JunctionsConfig) -> ScanResult:
         scan_root(config.ssd_root, "ssd", config.catalog.scan_depth),
         scan_root(config.hdd_root, "hdd", config.catalog.scan_depth),
     ]
+    for extra in config.catalog.extra_roots:
+        roots.append(scan_root(extra, "ssd", config.catalog.scan_depth))
     return ScanResult(roots=roots, scanned_at=utc_now())
 
 

@@ -36,6 +36,7 @@ def _config(tmp_path: Path, ssd: Path, hdd: Path | None = None):
         ssd_root=ssd,
         hdd_root=hdd if hdd is not None else "",
         database=tmp_path / "junctions.sqlite",
+        extra_roots=[],
     )
 
 

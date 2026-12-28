@@ -27,7 +27,8 @@ Defaults live in [`config/junctions.yaml`](config/junctions.yaml):
 - Idle windows for the placement ladder
 - GPU preference: RTX 5090 first, RTX 2070 for models that fit in 8 GB
 - Semantic Router management URL: `http://127.0.0.1:8080`
-- Default chat model for auto-route fallback: `Phi-2`
+- Default chat model for auto-route fallback: `Qwen3-32B-AWQ`
+- HDD model root: `/run/media/ojoseph/hdd/junction-models`
 
 Override paths without editing the file:
 
@@ -50,11 +51,11 @@ Point the scanner at temporary directories when the workstation mounts are absen
 junctions --ssd-root /tmp/ssd-models --hdd-root /tmp/hdd-models scan
 ```
 
-The scanner registers Hugging Face-style checkpoints that vLLM can load (`config.json` plus weight files). It skips diffusion pipelines, ASR models, and GGUF-only trees. Catalog state is stored in SQLite (`data/junctions.sqlite` by default).
+The scanner registers Hugging Face-style checkpoints that vLLM can load (`config.json` plus weight files), GGUF-only LLM trees, and Diffusers image pipelines such as FLUX. It skips ASR models. Extra roots such as the local Hugging Face cache can be listed in `catalog.extra_roots`. Catalog state is stored in SQLite (`data/junctions.sqlite` by default).
 
 ## Workers and placement
 
-`junctions.workers` starts one `vllm serve` process per resident model with `--enable-sleep-mode`. Free VRAM is read from NVML when a GPU is present. Each awake model gets a `--gpu-memory-utilization` slice so several processes can share a GPU. `--cpu-offload-gb` is set when weights exceed free VRAM.
+`junctions.workers` starts one worker process per resident model with sleep/wake support. Free VRAM is read from NVML when a GPU is present. Each awake model gets a `--gpu-memory-utilization` slice so several processes can share a GPU. `--cpu-offload-gb` is set when weights exceed free VRAM. Qwen3 workers start with `--enable-auto-tool-choice --tool-call-parser hermes --reasoning-parser qwen3`. GGUF workers serve the `.gguf` file and use the configured tokenizer/config path. FLUX workers start `junctions.image_worker` unless `runtime.image_backend` is `omni`.
 
 `junctions.placement` applies the idle ladder:
 
@@ -88,7 +89,7 @@ curl http://127.0.0.1:8088/v1/chat/completions \
   -d '{"model":"junctions/auto","messages":[{"role":"user","content":"hello"}]}'
 ```
 
-Supported routes: `/v1/chat/completions`, `/v1/completions`, `/v1/models`, and `/health`. Streaming responses are proxied from the worker.
+Supported routes: `/v1/chat/completions`, `/v1/completions`, `/v1/images/generations`, `/v1/models`, and `/health`. Streaming responses are proxied from the worker. Image requests promote the cataloged FLUX pipeline, then proxy to that worker.
 
 ## User UI
 

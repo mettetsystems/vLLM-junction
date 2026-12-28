@@ -22,6 +22,7 @@ def _config(tmp_path: Path):
         ssd_root=tmp_path / "ssd",
         hdd_root="",
         database=tmp_path / "junctions.sqlite",
+        extra_roots=[],
     )
 
 
@@ -51,6 +52,55 @@ def test_serve_command_enables_sleep_and_memory_split() -> None:
     assert "--enable-sleep-mode" in command
     assert command[command.index("--gpu-memory-utilization") + 1] == "0.2500"
     assert "--cpu-offload-gb" not in command
+
+
+def test_qwen_serve_command_enables_tool_calling() -> None:
+    command = build_serve_command(
+        model_path="/models/Qwen3-32B-AWQ",
+        host="127.0.0.1",
+        port=8102,
+        gpu_memory_utilization=0.9,
+        served_model_name="Qwen3-32B-AWQ",
+        model_type="qwen3",
+        architecture="Qwen3ForCausalLM",
+    )
+    assert "--enable-auto-tool-choice" in command
+    assert command[command.index("--tool-call-parser") + 1] == "hermes"
+    assert command[command.index("--reasoning-parser") + 1] == "qwen3"
+
+
+def test_gguf_serve_command_uses_gguf_file_and_tokenizer(tmp_path: Path) -> None:
+    model_dir = tmp_path / "Qwen3-32B-GGUF"
+    model_dir.mkdir()
+    gguf = model_dir / "Qwen3-32B-Q4_K_M.gguf"
+    gguf.write_bytes(b"gguf")
+    command = build_serve_command(
+        model_path=model_dir,
+        host="127.0.0.1",
+        port=8103,
+        gpu_memory_utilization=0.8,
+        served_model_name="Qwen/Qwen3-32B-GGUF",
+        weight_format="gguf",
+        gguf_tokenizer="/tokenizers/Qwen3-32B",
+    )
+    assert command[2] == str(gguf)
+    assert command[command.index("--tokenizer") + 1] == "/tokenizers/Qwen3-32B"
+    assert "--enable-auto-tool-choice" in command
+
+
+def test_flux_serve_command_uses_image_worker() -> None:
+    command = build_serve_command(
+        model_path="/models/FLUX.1-schnell",
+        host="127.0.0.1",
+        port=8104,
+        gpu_memory_utilization=0.9,
+        served_model_name="FLUX.1-schnell",
+        weight_format="diffusers",
+        model_type="flux",
+        image_python="/opt/text/bin/python",
+    )
+    assert command[:3] == ["/opt/text/bin/python", "-m", "junctions.image_worker"]
+    assert command[command.index("--model") + 1] == "/models/FLUX.1-schnell"
 
 
 def test_serve_command_adds_cpu_offload_when_requested() -> None:

@@ -47,6 +47,7 @@ from junctions.workers import (
 
 CHAT_PATH = "/v1/chat/completions"
 COMPLETIONS_PATH = "/v1/completions"
+IMAGES_PATH = "/v1/images/generations"
 UI_DIR = Path(__file__).resolve().parent / "ui"
 GRAFANA_ORIGINS = [
     "http://127.0.0.1:3000",
@@ -501,6 +502,10 @@ def create_app(
     @app.post(COMPLETIONS_PATH)
     async def completions(request: Request) -> Response:
         return await _proxy_completion(request, COMPLETIONS_PATH)
+
+    @app.post(IMAGES_PATH)
+    async def image_generations(request: Request) -> Response:
+        return await _proxy_completion(request, IMAGES_PATH)
 
     @app.get("/admin/models")
     async def admin_models(request: Request) -> dict[str, Any]:

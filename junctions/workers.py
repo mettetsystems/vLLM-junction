@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Protocol
 
+from junctions.catalog import is_gguf_model, is_image_model, resolve_gguf_file
 from junctions.config import GpuPreference, JunctionsConfig, RuntimeConfig
 
 BYTES_PER_GB = 1024 ** 3
@@ -337,6 +338,20 @@ def plan_gpu_assignment(
     )
 
 
+def _looks_like_qwen3(*values: str | None) -> bool:
+    blob = " ".join(value or "" for value in values).lower()
+    return "qwen3" in blob
+
+
+def resolve_serve_model_path(model_path: Path | str, weight_format: str | None = None) -> Path:
+    path = Path(model_path)
+    if is_gguf_model(weight_format=weight_format) or (
+        path.is_dir() and any(path.glob("*.gguf"))
+    ):
+        return resolve_gguf_file(path)
+    return path
+
+
 def build_serve_command(
     *,
     model_path: Path | str,
@@ -346,11 +361,53 @@ def build_serve_command(
     served_model_name: str,
     cpu_offload_gb: float = 0.0,
     vllm_bin: str = "vllm",
+    weight_format: str | None = None,
+    model_type: str | None = None,
+    architecture: str | None = None,
+    gguf_tokenizer: str | None = None,
+    enable_tool_calling: bool = True,
+    image_backend: str = "auto",
+    image_python: str | None = None,
 ) -> list[str]:
+    serve_path = resolve_serve_model_path(model_path, weight_format)
+    if is_image_model(weight_format=weight_format, model_type=model_type):
+        backend = image_backend
+        if backend == "auto":
+            backend = "diffusers"
+        if backend == "omni":
+            return [
+                vllm_bin,
+                "serve",
+                str(model_path),
+                "--omni",
+                "--host",
+                host,
+                "--port",
+                str(port),
+                "--enable-sleep-mode",
+                "--enable-cpu-offload",
+                "--served-model-name",
+                served_model_name,
+            ]
+        python = image_python or "python3"
+        return [
+            python,
+            "-m",
+            "junctions.image_worker",
+            "--model",
+            str(model_path),
+            "--host",
+            host,
+            "--port",
+            str(port),
+            "--served-model-name",
+            served_model_name,
+        ]
+
     command = [
         vllm_bin,
         "serve",
-        str(model_path),
+        str(serve_path),
         "--host",
         host,
         "--port",
@@ -361,6 +418,20 @@ def build_serve_command(
         "--served-model-name",
         served_model_name,
     ]
+    if is_gguf_model(weight_format=weight_format) or serve_path.suffix.lower() == ".gguf":
+        tokenizer = gguf_tokenizer
+        if tokenizer:
+            command.extend(["--tokenizer", tokenizer, "--hf-config-path", tokenizer])
+    if enable_tool_calling and _looks_like_qwen3(served_model_name, model_type, architecture):
+        command.extend(
+            [
+                "--enable-auto-tool-choice",
+                "--tool-call-parser",
+                "hermes",
+                "--reasoning-parser",
+                "qwen3",
+            ]
+        )
     if cpu_offload_gb > 0:
         command.extend(["--cpu-offload-gb", f"{cpu_offload_gb:g}"])
     return command
@@ -569,6 +640,9 @@ class WorkerManager:
         model_path: Path | str,
         weight_bytes: int,
         assignment: GpuAssignment | None = None,
+        weight_format: str | None = None,
+        model_type: str | None = None,
+        architecture: str | None = None,
     ) -> WorkerRecord:
         existing = self._workers.get(model_name)
         if existing is not None and existing.process.poll() is None:
@@ -594,9 +668,22 @@ class WorkerManager:
             served_model_name=model_name,
             cpu_offload_gb=plan.cpu_offload_gb,
             vllm_bin=self.runtime.vllm_bin,
+            weight_format=weight_format,
+            model_type=model_type,
+            architecture=architecture,
+            gguf_tokenizer=self.runtime.gguf_tokenizer,
+            enable_tool_calling=self.runtime.enable_tool_calling,
+            image_backend=self.runtime.image_backend,
+            image_python=self.runtime.image_python,
         )
         env = os.environ.copy()
         env["CUDA_VISIBLE_DEVICES"] = str(plan.gpu_index)
+        project_root = str(self.config.project_root)
+        env["PYTHONPATH"] = (
+            project_root
+            if not env.get("PYTHONPATH")
+            else project_root + os.pathsep + env["PYTHONPATH"]
+        )
         process = self.launcher.start(command, env)
         try:
             self.client.wait_ready(
