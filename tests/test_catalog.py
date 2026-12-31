@@ -14,6 +14,7 @@ def _config(tmp_path: Path, ssd: Path | None, hdd: Path | None = None):
         ssd_root=ssd if ssd is not None else "",
         hdd_root=hdd if hdd is not None else "",
         database=tmp_path / "junctions.sqlite",
+        extra_roots=[],
     )
 
 
@@ -50,9 +51,12 @@ def test_registers_vllm_checkpoint_and_skips_non_llm(tmp_path: Path) -> None:
     scan = scan_catalog(_config(tmp_path, ssd))
     names = {model.name for model in scan.models}
     reasons = {item.reason for item in scan.skipped}
+    formats = {model.name: model.weight_format for model in scan.models}
 
-    assert names == {"Phi-2"}
-    assert reasons == {"diffusion", "asr", "gguf-only", "incomplete"}
+    assert names == {"Phi-2", "llama-gguf", "sdxl-pipeline"}
+    assert formats["llama-gguf"] == "gguf"
+    assert formats["sdxl-pipeline"] == "diffusers"
+    assert reasons == {"asr", "incomplete"}
 
 
 def test_scans_huggingface_cache_layout(tmp_path: Path) -> None:
@@ -139,6 +143,22 @@ def test_nested_model_directory(tmp_path: Path) -> None:
     write_checkpoint(ssd / "publishers" / "local" / "tiny-llm")
     scan = scan_catalog(_config(tmp_path, ssd))
     assert [model.name for model in scan.models] == ["tiny-llm"]
+
+
+def test_registers_huggingface_gguf_cache_snapshot(tmp_path: Path) -> None:
+    ssd = tmp_path / "ssd"
+    cache = ssd / "models--Qwen--Qwen3-32B-GGUF"
+    snapshot = cache / "snapshots" / "abc123"
+    snapshot.mkdir(parents=True)
+    (snapshot / "Qwen3-32B-Q4_K_M.gguf").write_bytes(b"gguf-bytes")
+    (cache / "refs").mkdir(parents=True)
+    (cache / "refs" / "main").write_text("abc123", encoding="utf-8")
+
+    scan = scan_catalog(_config(tmp_path, ssd))
+    assert len(scan.models) == 1
+    assert scan.models[0].name == "Qwen/Qwen3-32B-GGUF"
+    assert scan.models[0].weight_format == "gguf"
+    assert scan.models[0].path == snapshot.resolve()
 
 
 def test_mixed_gguf_and_safetensors_registers_hf_checkpoint(tmp_path: Path) -> None:

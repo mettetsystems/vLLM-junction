@@ -15,7 +15,16 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Protocol
 
+from junctions.catalog import is_gguf_model, is_image_model, resolve_gguf_file
 from junctions.config import GpuPreference, JunctionsConfig, RuntimeConfig
+from junctions.occupancy import (
+    GpuInUseError,
+    GpuOccupancyError,
+    GpuOccupancyProbe,
+    GpuProbeError,
+    assert_gpu_available,
+    occupancy_for_inventory,
+)
 
 BYTES_PER_GB = 1024 ** 3
 MIN_GPU_UTILIZATION = 0.05
@@ -27,6 +36,10 @@ class WorkerError(RuntimeError):
 
 class PlacementCapacityError(WorkerError):
     """Raised when no GPU can accept another awake model."""
+
+
+class GpuStartError(WorkerError):
+    """Raised when a GPU worker cannot start because the GPU is busy or unreadable."""
 
 
 def gb_to_bytes(value: float) -> int:
@@ -337,6 +350,20 @@ def plan_gpu_assignment(
     )
 
 
+def _looks_like_qwen3(*values: str | None) -> bool:
+    blob = " ".join(value or "" for value in values).lower()
+    return "qwen3" in blob
+
+
+def resolve_serve_model_path(model_path: Path | str, weight_format: str | None = None) -> Path:
+    path = Path(model_path)
+    if is_gguf_model(weight_format=weight_format) or (
+        path.is_dir() and any(path.glob("*.gguf"))
+    ):
+        return resolve_gguf_file(path)
+    return path
+
+
 def build_serve_command(
     *,
     model_path: Path | str,
@@ -346,11 +373,53 @@ def build_serve_command(
     served_model_name: str,
     cpu_offload_gb: float = 0.0,
     vllm_bin: str = "vllm",
+    weight_format: str | None = None,
+    model_type: str | None = None,
+    architecture: str | None = None,
+    gguf_tokenizer: str | None = None,
+    enable_tool_calling: bool = True,
+    image_backend: str = "auto",
+    image_python: str | None = None,
 ) -> list[str]:
+    serve_path = resolve_serve_model_path(model_path, weight_format)
+    if is_image_model(weight_format=weight_format, model_type=model_type):
+        backend = image_backend
+        if backend == "auto":
+            backend = "diffusers"
+        if backend == "omni":
+            return [
+                vllm_bin,
+                "serve",
+                str(model_path),
+                "--omni",
+                "--host",
+                host,
+                "--port",
+                str(port),
+                "--enable-sleep-mode",
+                "--enable-cpu-offload",
+                "--served-model-name",
+                served_model_name,
+            ]
+        python = image_python or "python3"
+        return [
+            python,
+            "-m",
+            "junctions.image_worker",
+            "--model",
+            str(model_path),
+            "--host",
+            host,
+            "--port",
+            str(port),
+            "--served-model-name",
+            served_model_name,
+        ]
+
     command = [
         vllm_bin,
         "serve",
-        str(model_path),
+        str(serve_path),
         "--host",
         host,
         "--port",
@@ -361,6 +430,20 @@ def build_serve_command(
         "--served-model-name",
         served_model_name,
     ]
+    if is_gguf_model(weight_format=weight_format) or serve_path.suffix.lower() == ".gguf":
+        tokenizer = gguf_tokenizer
+        if tokenizer:
+            command.extend(["--tokenizer", tokenizer, "--hf-config-path", tokenizer])
+    if enable_tool_calling and _looks_like_qwen3(served_model_name, model_type, architecture):
+        command.extend(
+            [
+                "--enable-auto-tool-choice",
+                "--tool-call-parser",
+                "hermes",
+                "--reasoning-parser",
+                "qwen3",
+            ]
+        )
     if cpu_offload_gb > 0:
         command.extend(["--cpu-offload-gb", f"{cpu_offload_gb:g}"])
     return command
@@ -527,6 +610,7 @@ class WorkerManager:
         client: WorkerClient | None = None,
         packing: PackingState | None = None,
         port_allocator: Callable[[int, set[int], str], int] | None = None,
+        occupancy: GpuOccupancyProbe | None = None,
     ) -> None:
         self.config = config
         self.runtime: RuntimeConfig = config.runtime
@@ -535,7 +619,31 @@ class WorkerManager:
         self.client = client or HttpWorkerClient()
         self.packing = packing or PackingState()
         self.port_allocator = port_allocator or allocate_port
+        self.occupancy = occupancy or occupancy_for_inventory(
+            inventory_injected=inventory is not None
+        )
         self._workers: dict[str, WorkerRecord] = {}
+
+    def _own_gpu_pids(self) -> set[int]:
+        pids: set[int] = set()
+        for worker in self._workers.values():
+            if worker.process.poll() is None:
+                pids.add(int(worker.process.pid))
+        return pids
+
+    def _ensure_gpu_idle(self, gpu_index: int) -> None:
+        try:
+            assert_gpu_available(
+                self.occupancy,
+                gpu_index=gpu_index,
+                own_pids=self._own_gpu_pids(),
+            )
+        except GpuInUseError as exc:
+            raise GpuStartError(exc.report) from exc
+        except GpuProbeError as exc:
+            raise GpuStartError(str(exc)) from exc
+        except GpuOccupancyError as exc:
+            raise GpuStartError(str(exc)) from exc
 
     def list_workers(self) -> list[WorkerRecord]:
         return list(self._workers.values())
@@ -569,6 +677,9 @@ class WorkerManager:
         model_path: Path | str,
         weight_bytes: int,
         assignment: GpuAssignment | None = None,
+        weight_format: str | None = None,
+        model_type: str | None = None,
+        architecture: str | None = None,
     ) -> WorkerRecord:
         existing = self._workers.get(model_name)
         if existing is not None and existing.process.poll() is None:
@@ -584,6 +695,8 @@ class WorkerManager:
                 f"model {model_name} does not fit in free VRAM on {plan.gpu_name}"
             )
 
+        self._ensure_gpu_idle(plan.gpu_index)
+
         used_ports = {worker.port for worker in self._workers.values()}
         port = self.port_allocator(self.runtime.worker_port_start, used_ports, self.runtime.worker_host)
         command = build_serve_command(
@@ -594,9 +707,22 @@ class WorkerManager:
             served_model_name=model_name,
             cpu_offload_gb=plan.cpu_offload_gb,
             vllm_bin=self.runtime.vllm_bin,
+            weight_format=weight_format,
+            model_type=model_type,
+            architecture=architecture,
+            gguf_tokenizer=self.runtime.gguf_tokenizer,
+            enable_tool_calling=self.runtime.enable_tool_calling,
+            image_backend=self.runtime.image_backend,
+            image_python=self.runtime.image_python,
         )
         env = os.environ.copy()
         env["CUDA_VISIBLE_DEVICES"] = str(plan.gpu_index)
+        project_root = str(self.config.project_root)
+        env["PYTHONPATH"] = (
+            project_root
+            if not env.get("PYTHONPATH")
+            else project_root + os.pathsep + env["PYTHONPATH"]
+        )
         process = self.launcher.start(command, env)
         try:
             self.client.wait_ready(
@@ -657,6 +783,7 @@ class WorkerManager:
             raise PlacementCapacityError(
                 f"cannot wake {model_name}: original GPU {record.gpu_index} lacks free VRAM"
             )
+        self._ensure_gpu_idle(record.gpu_index)
         self.client.wake(record.host, record.port)
         record.sleeping = False
         record.sleep_level = None

@@ -53,6 +53,7 @@ class ApiConfig:
 class CatalogConfig:
     database: Path
     scan_depth: int = DEFAULT_SCAN_DEPTH
+    extra_roots: tuple[Path, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -65,6 +66,10 @@ class RuntimeConfig:
     vllm_bin: str = "vllm"
     start_timeout_s: float = 120.0
     sleep_level: int = 1
+    gguf_tokenizer: str | None = None
+    image_python: str | None = None
+    image_backend: str = "auto"
+    enable_tool_calling: bool = True
 
 
 @dataclass(frozen=True)
@@ -141,6 +146,7 @@ def load_config(
     ssd_root: str | Path | None = None,
     hdd_root: str | Path | None = None,
     database: str | Path | None = None,
+    extra_roots: list[str | Path] | tuple[str | Path, ...] | None = None,
 ) -> JunctionsConfig:
     """Load config/junctions.yaml and apply CLI or environment overrides."""
 
@@ -217,6 +223,18 @@ def load_config(
         catalog=CatalogConfig(
             database=db_path,
             scan_depth=int(catalog_raw.get("scan_depth", DEFAULT_SCAN_DEPTH)),
+            extra_roots=tuple(
+                path
+                for path in (
+                    _as_path(item)
+                    for item in (
+                        extra_roots
+                        if extra_roots is not None
+                        else (catalog_raw.get("extra_roots") or [])
+                    )
+                )
+                if path is not None
+            ),
         ),
         runtime=RuntimeConfig(
             cuda_reserve_gb=float(runtime_raw.get("cuda_reserve_gb", 1.0)),
@@ -227,6 +245,16 @@ def load_config(
             vllm_bin=str(runtime_raw.get("vllm_bin", "vllm")),
             start_timeout_s=float(runtime_raw.get("start_timeout_s", 120.0)),
             sleep_level=int(runtime_raw.get("sleep_level", 1)),
+            gguf_tokenizer=(
+                str(runtime_raw["gguf_tokenizer"])
+                if runtime_raw.get("gguf_tokenizer")
+                else None
+            ),
+            image_python=(
+                str(runtime_raw["image_python"]) if runtime_raw.get("image_python") else None
+            ),
+            image_backend=str(runtime_raw.get("image_backend", "auto")),
+            enable_tool_calling=bool(runtime_raw.get("enable_tool_calling", True)),
         ),
         router=RouterConfig(
             management_url=str(

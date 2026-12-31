@@ -334,18 +334,18 @@ class PlacementController:
         self.ram = ram or ProcRamProbe()
         self.mover = mover or FilesystemMover()
         self._catalog_lock = threading.RLock()
-        self._model_locks: dict[str, threading.Lock] = {}
+        self._model_locks: dict[str, threading.RLock] = {}
         self._locks_guard = threading.Lock()
         self._sleeping_ram: dict[str, int] = {}
 
     def close(self) -> None:
         self.store.close()
 
-    def _lock_for(self, model_name: str) -> threading.Lock:
+    def _lock_for(self, model_name: str) -> threading.RLock:
         with self._locks_guard:
             lock = self._model_locks.get(model_name)
             if lock is None:
-                lock = threading.Lock()
+                lock = threading.RLock()
                 self._model_locks[model_name] = lock
             return lock
 
@@ -409,26 +409,28 @@ class PlacementController:
 
     def begin_request(self, model_name: str) -> WorkerRecord:
         worker = self.promote(model_name)
-        state = self.store.get(model_name)
-        active = (state.active_requests if state else 0) + 1
-        self.store.update(
-            model_name,
-            active_requests=active,
-            last_used_at=self._now_iso(),
-            residency=RESIDENCY_AWAKE,
-        )
+        with self._lock_for(model_name):
+            state = self.store.get(model_name)
+            active = (state.active_requests if state else 0) + 1
+            self.store.update(
+                model_name,
+                active_requests=active,
+                last_used_at=self._now_iso(),
+                residency=RESIDENCY_AWAKE,
+            )
         return worker
 
     def end_request(self, model_name: str) -> None:
-        state = self.store.get(model_name)
-        if state is None:
-            return
-        active = max(0, state.active_requests - 1)
-        self.store.update(
-            model_name,
-            active_requests=active,
-            last_used_at=self._now_iso(),
-        )
+        with self._lock_for(model_name):
+            state = self.store.get(model_name)
+            if state is None:
+                return
+            active = max(0, state.active_requests - 1)
+            self.store.update(
+                model_name,
+                active_requests=active,
+                last_used_at=self._now_iso(),
+            )
 
     def promote(self, model_name: str) -> WorkerRecord:
         lock = self._lock_for(model_name)
@@ -470,6 +472,9 @@ class PlacementController:
                 model_path=entry.path,
                 weight_bytes=entry.size_bytes,
                 assignment=assignment,
+                weight_format=entry.weight_format,
+                model_type=entry.model_type,
+                architecture=entry.architecture,
             )
             self.store.update(
                 model_name,

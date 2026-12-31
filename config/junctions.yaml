@@ -3,8 +3,8 @@
 # --ssd-root / --hdd-root. Missing mounts are skipped; they are not required.
 
 ssd_root: /run/media/ojoseph/model-repo
-# HDD is usually sdb and is not always mounted. Leave unset until then.
-hdd_root: null
+# HDD is usually sdb and is not always mounted. Missing mounts are skipped.
+hdd_root: /run/media/ojoseph/hdd/junction-models
 
 api:
   host: 127.0.0.1
@@ -36,6 +36,8 @@ gpu:
 catalog:
   database: data/junctions.sqlite
   scan_depth: 4
+  extra_roots:
+    - /home/ojoseph/.cache/huggingface/hub
 
 # Worker packing and sleep defaults. NVML is used when a GPU is present.
 runtime:
@@ -44,9 +46,13 @@ runtime:
   kv_overhead_gb: 1.0
   worker_host: 127.0.0.1
   worker_port_start: 8100
-  vllm_bin: vllm
-  start_timeout_s: 120
+  vllm_bin: /home/ojoseph/u1-print-studio/.vllm/bin/vllm
+  start_timeout_s: 180
   sleep_level: 1
+  gguf_tokenizer: /home/ojoseph/.cache/huggingface/hub/models--Qwen--Qwen3-32B/snapshots/9216db5781bf21249d130ec9da846c4624c16137
+  image_python: /home/ojoseph/u1-print-studio/.text/bin/python
+  image_backend: auto
+  enable_tool_calling: true
 
 # Semantic Router CPU sidecar. junctions/auto asks the management preview
 # API which catalog backend to use. If the sidecar is down, Junctions uses
@@ -56,4 +62,4 @@ router:
   inference_url: http://127.0.0.1:8899
   entrypoint: vllm-sr/auto
   timeout_s: 5
-  default_model: Phi-2
+  default_model: Qwen3-32B-AWQ
