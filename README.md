@@ -57,6 +57,8 @@ The scanner registers Hugging Face-style checkpoints that vLLM can load (`config
 
 `junctions.workers` starts one worker process per resident model with sleep/wake support. Free VRAM is read from NVML when a GPU is present. Each awake model gets a `--gpu-memory-utilization` slice so several processes can share a GPU. `--cpu-offload-gb` is set when weights exceed free VRAM. Qwen3 workers start with `--enable-auto-tool-choice --tool-call-parser hermes --reasoning-parser qwen3`. GGUF workers serve the `.gguf` file and use the configured tokenizer/config path. FLUX workers start `junctions.image_worker` unless `runtime.image_backend` is `omni`.
 
+Before a worker starts or wakes, Junction checks GPU occupancy with NVML, then `nvidia-smi`. Display and compositor processes may hold a little VRAM and do not block a start. Junction refuses to load a model when another compute process already holds the target GPU, and the error report lists every current GPU process with PID, name, GPU index or UUID, and memory when those values are available. Junction's own running workers are not treated as foreign occupants, so several of its models can still share a GPU. If neither NVML nor `nvidia-smi` can read the GPUs, the start fails with a clear error.
+
 `junctions.placement` applies the idle ladder:
 
 - `in_use`: queried in the last few minutes; weights stay awake on GPU

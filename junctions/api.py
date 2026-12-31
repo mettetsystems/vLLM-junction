@@ -39,6 +39,7 @@ from junctions.router import (
     resolve_auto_model,
 )
 from junctions.workers import (
+    GpuStartError,
     PlacementCapacityError,
     WorkerError,
     WorkerManager,
@@ -381,6 +382,8 @@ def _map_runtime_error(exc: BaseException) -> ApiError:
         return ApiError(503, message, error_type="server_error", code="placement_error")
     if isinstance(exc, PlacementCapacityError):
         return ApiError(503, str(exc), error_type="server_error", code="capacity_error")
+    if isinstance(exc, GpuStartError):
+        return ApiError(503, str(exc), error_type="server_error", code="gpu_in_use")
     if isinstance(exc, RouterError):
         return ApiError(503, str(exc), error_type="server_error", code="router_error")
     if isinstance(exc, WorkerError):

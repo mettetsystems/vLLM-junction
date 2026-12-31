@@ -17,6 +17,14 @@ from typing import Any, Callable, Protocol
 
 from junctions.catalog import is_gguf_model, is_image_model, resolve_gguf_file
 from junctions.config import GpuPreference, JunctionsConfig, RuntimeConfig
+from junctions.occupancy import (
+    GpuInUseError,
+    GpuOccupancyError,
+    GpuOccupancyProbe,
+    GpuProbeError,
+    assert_gpu_available,
+    occupancy_for_inventory,
+)
 
 BYTES_PER_GB = 1024 ** 3
 MIN_GPU_UTILIZATION = 0.05
@@ -28,6 +36,10 @@ class WorkerError(RuntimeError):
 
 class PlacementCapacityError(WorkerError):
     """Raised when no GPU can accept another awake model."""
+
+
+class GpuStartError(WorkerError):
+    """Raised when a GPU worker cannot start because the GPU is busy or unreadable."""
 
 
 def gb_to_bytes(value: float) -> int:
@@ -598,6 +610,7 @@ class WorkerManager:
         client: WorkerClient | None = None,
         packing: PackingState | None = None,
         port_allocator: Callable[[int, set[int], str], int] | None = None,
+        occupancy: GpuOccupancyProbe | None = None,
     ) -> None:
         self.config = config
         self.runtime: RuntimeConfig = config.runtime
@@ -606,7 +619,31 @@ class WorkerManager:
         self.client = client or HttpWorkerClient()
         self.packing = packing or PackingState()
         self.port_allocator = port_allocator or allocate_port
+        self.occupancy = occupancy or occupancy_for_inventory(
+            inventory_injected=inventory is not None
+        )
         self._workers: dict[str, WorkerRecord] = {}
+
+    def _own_gpu_pids(self) -> set[int]:
+        pids: set[int] = set()
+        for worker in self._workers.values():
+            if worker.process.poll() is None:
+                pids.add(int(worker.process.pid))
+        return pids
+
+    def _ensure_gpu_idle(self, gpu_index: int) -> None:
+        try:
+            assert_gpu_available(
+                self.occupancy,
+                gpu_index=gpu_index,
+                own_pids=self._own_gpu_pids(),
+            )
+        except GpuInUseError as exc:
+            raise GpuStartError(exc.report) from exc
+        except GpuProbeError as exc:
+            raise GpuStartError(str(exc)) from exc
+        except GpuOccupancyError as exc:
+            raise GpuStartError(str(exc)) from exc
 
     def list_workers(self) -> list[WorkerRecord]:
         return list(self._workers.values())
@@ -657,6 +694,8 @@ class WorkerManager:
             raise PlacementCapacityError(
                 f"model {model_name} does not fit in free VRAM on {plan.gpu_name}"
             )
+
+        self._ensure_gpu_idle(plan.gpu_index)
 
         used_ports = {worker.port for worker in self._workers.values()}
         port = self.port_allocator(self.runtime.worker_port_start, used_ports, self.runtime.worker_host)
@@ -744,6 +783,7 @@ class WorkerManager:
             raise PlacementCapacityError(
                 f"cannot wake {model_name}: original GPU {record.gpu_index} lacks free VRAM"
             )
+        self._ensure_gpu_idle(record.gpu_index)
         self.client.wake(record.host, record.port)
         record.sleeping = False
         record.sleep_level = None
